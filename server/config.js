@@ -8,15 +8,16 @@ function normalizeNumber(value) {
   return String(value || '').replace(/^(?:\+|00)/, '').trim();
 }
 
-const keyDir = process.env.VONAGE_PRIVATE_KEY_DIR || './keys';
-const keyFile = process.env.VONAGE_PRIVATE_KEY_FILE || 'private.key';
-const privateKeyPath = path.resolve(keyDir, keyFile);
+const privateKeyPath = path.resolve(
+  process.env.VONAGE_PRIVATE_KEY_PATH || './keys/private.key',
+);
 
 export const config = {
   port: Number(process.env.PORT || 3000),
   publicBaseUrl: String(process.env.PUBLIC_BASE_URL || '').replace(/\/$/, ''),
   applicationId: process.env.VONAGE_APPLICATION_ID || process.env.API_APPLICATION_ID || '',
   apiKey: process.env.VONAGE_API_KEY || process.env.API_ACCOUNT_ID || '',
+  apiSecret: process.env.VONAGE_API_SECRET || process.env.API_ACCOUNT_SECRET || '',
   signatureSecret: process.env.VONAGE_API_SIGNATURE_SECRET || '',
   privateKeyPath,
   privateKeyExists: fs.existsSync(privateKeyPath) || Boolean(process.env.PRIVATE_KEY),
