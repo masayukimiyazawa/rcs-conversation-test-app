@@ -1,0 +1,290 @@
+# RCS テストコンソール (Phase 1)
+
+**Vonage Messages API** を使って、エージェント側の Web UI から RCS テキストメッセージを送信し、カスタマーからの返信を **Webhook** で受け取るテストアプリケーションです。
+
+Phase 1 はエージェント ↔ カスタマーの双方向テキストメッセージングが対象です。Phase 2 では Google Gemini などの LLM を組み込み、チャットボットへ発展させる予定です。
+
+---
+
+## 概要
+
+- **目的**: 本番チャットボット開発の前に、実機テスト端末で RCS の送受信挙動をエンドツーエンドで確認する。
+- **エージェント側**: ログイン、会話ビュー、メッセージ入力、顧客番号設定、Webhook ログを備えた React 製 Web コンソール。
+- **カスタマー側**: RCS 対応の実機テスト端末（Sender ID とテスト端末は Vonage ダッシュボードで準備済みという前提）。
+- **Webhook 公開**: ローカル開発時は Cloudflare Tunnel で公開 HTTPS URL を発行。
+
+主な機能:
+
+- ブラウザから RCS テキストを送信（最大 3072 文字）。
+- Vonage の Inbound Message Webhook で受信メッセージを受け取り。
+- Message Status Webhook で配送ステータス（`submitted` → `delivered`、`rejected` など）を追跡。
+- 顧客の宛先番号を UI から設定・変更（`.env` にハードコード不要）。
+- 実機がない場合の受信シミュレーション（`ENABLE_INBOUND_SIMULATION=true`）。
+- スモークテスト用の自動エコー返信（`AUTO_REPLY_ON_INBOUND=true`）。
+- エージェントコンソールの Cookie ベース簡易ログイン（`DEMO_GATE_USER` / `DEMO_GATE_PASS`）。
+
+---
+
+## アーキテクチャ
+
+```
+┌──────────────────────┐     HTTPS (Webhook)          ┌──────────────────────┐
+│ カスタマー RCS 端末   │ ───────────────────────────▶ │  Cloudflare Tunnel   │
+└──────────────────────┘                              └──────────┬───────────┘
+           ▲                                                     │
+           │ RCS (Vonage Messages API)                           │ 転送
+           │                                                     ▼
+┌──────────┴───────────┐     送信 / 受信            ┌──────────────────────┐
+│ Vonage Messages API  │ ◀────────────────────────▶ │ Express サーバー      │
+└──────────────────────┘                            │ (Node.js, port 3000) │
+                                                    │                      │
+┌──────────────────────┐      JSON API / ポーリング  │  /api/*              │
+│ エージェント Web UI   │ ◀────────────────────────▶ │  /webhooks/*         │
+│ (React + Vite)       │                            │  /_/health           │
+└──────────────────────┘                            └──────────────────────┘
+```
+
+### コンポーネント
+
+| レイヤー | パス | 役割 |
+| --- | --- | --- |
+| バックエンド起点 | `server/index.js` | Express アプリ、`dist/` の静的配信、`/_/health`、VCR ポート対応 |
+| 設定 | `server/config.js` | `.env` 読み込み、番号の正規化、秘密鍵パス解決、Webhook URL 生成 |
+| Vonage クライアント | `server/vonageClient.js` | JWT 認証クライアント（Application ID + 秘密鍵） |
+| 送信 | `server/send.js` | Messages API で RCS テキストを送信し、送信メッセージを記録 |
+| Webhook | `server/routes/webhooks.js` | `POST /webhooks/inbound-message` と `POST /webhooks/message-status` を処理 |
+| API | `server/routes/api.js` | 認証、設定、メッセージ、顧客番号、受信シミュレーション |
+| 認証 | `server/auth.js` | メモリ上の Cookie セッション（`rcs_session`、8 時間 TTL） |
+| 署名検証 | `server/verifySignature.js` | 署名シークレット設定時の Webhook JWT 検証（任意） |
+| ストア | `server/store.js` | メモリ上のメッセージ（最大 300 件）と生イベント（最大 100 件） |
+| フロントエンド | `src/App.jsx`, `src/styles.css` | ログイン、チャット UI、顧客番号パネル、Webhook ログ |
+| 開発プロキシ | `vite.config.js` | Vite (5173) から Express (3000) へ `/api` と `/webhooks` をプロキシ |
+
+### データフロー
+
+**送信（Outbound）**
+
+1. エージェントが React UI でメッセージを入力し **Send RCS** をクリック。
+2. `POST /api/messages` → `sendRcsText()` → Vonage Messages API。
+3. メッセージがステータス `submitted` でメモリストアに追加される。
+4. Vonage が Status Webhook（`POST /webhooks/message-status`）を呼び、保存済みステータスが更新される。
+
+**受信（Inbound）**
+
+1. カスタマーが RCS 端末から返信。
+2. Vonage が `POST /webhooks/inbound-message` を呼ぶ。
+3. ペイロードを正規化（`server/normalize.js`）して保存。
+4. React UI が 2 秒ごとに `GET /api/messages` をポーリングし、新しいメッセージを描画。
+
+> **Webhook の HTTP メソッド: Inbound Message と Message Status はどちらも `POST` です。** `server/routes/webhooks.js` で `router.post(...)` として登録しており、Vonage が再送しないよう `200` と `{ "ok": true }` を返します。
+
+---
+
+## 動作要件
+
+- Node.js 24（または最近の LTS）
+- Vonage アカウント:
+  - **Messages** キャパビリティを有効化したアプリケーション
+  - RCS Sender ID の準備
+  - RCS 対応のテスト端末
+- [Cloudflare Tunnel](https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/downloads/)（`cloudflared`）
+
+---
+
+## セットアップ
+
+### 1. 依存関係のインストール
+
+```bash
+npm install
+```
+
+### 2. `.env` の作成
+
+```bash
+cp .env.example .env
+```
+
+ダッシュボードで確認した値を設定します：
+
+```dotenv
+# サーバー
+PORT=3000
+PUBLIC_BASE_URL=https://your-tunnel.trycloudflare.com
+
+# Vonage アプリケーション / Messages API
+VONAGE_APPLICATION_ID=00000000-0000-0000-0000-000000000000
+VONAGE_API_KEY=12345678
+VONAGE_API_SECRET=your_api_secret
+# VONAGE_API_SIGNATURE_SECRET=your_signature_secret
+
+# private.key のパス（プロジェクトルートからの相対パス、または絶対パス）
+VONAGE_PRIVATE_KEY_PATH=./keys/private.key
+
+# RCS Sender ID（顧客番号の初期値は任意）
+RCS_SENDER_ID=YourAgentName
+# CUSTOMER_NUMBER=819012345678
+
+# デモ用 Cookie 認証（両方設定するとログインが必要）
+DEMO_GATE_USER=demo
+DEMO_GATE_PASS=change-me
+# SESSION_COOKIE_NAME=rcs_session
+
+# 開発用フラグ
+ENABLE_INBOUND_SIMULATION=true
+AUTO_REPLY_ON_INBOUND=false
+```
+
+補足:
+
+- `CUSTOMER_NUMBER` は任意です。顧客番号は Web UI から設定でき、メモリ上に保持されます。`.env` は初期値としてのみ使用されます。
+- `DEMO_GATE_USER` と `DEMO_GATE_PASS` は**両方**設定した場合のみログイン画面が有効になります。どちらかが空だとコンソールはオープン状態になります（起動時に警告が出力されます）。
+- `VONAGE_API_SIGNATURE_SECRET` を設定すると Webhook 署名検証が有効になります。未設定の場合は検証をスキップします。
+
+### 3. private.key の配置
+
+```bash
+mkdir -p keys
+# ダッシュボードでダウンロードした秘密鍵を keys/private.key に配置
+```
+
+`.env`、`keys/`、`private.key` は `.gitignore` で除外されています。**Git リモートへ絶対に Push しないでください。**
+
+### 4. アプリの起動
+
+開発モード（Express + Vite HMR）:
+
+```bash
+npm run dev
+```
+
+- UI: <http://localhost:5173>
+- API / Webhook: <http://localhost:3000>
+
+本番相当のビルド:
+
+```bash
+npm run build
+npm start
+# UI も http://localhost:3000 で配信されます
+```
+
+---
+
+## Cloudflare Tunnel を使ったテスト
+
+Vonage の Webhook は公開された **HTTPS** URL に到達できる必要があります。Cloudflare Tunnel でローカルサーバーを公開します。
+
+### 1. アプリの起動
+
+```bash
+npm run dev
+# または: npm run build && npm start
+```
+
+Express がポート `3000` で待ち受けていることを確認してください（`PORT` を変更した場合はトンネル URL も合わせます）。
+
+### 2. Cloudflare Tunnel の起動
+
+別ターミナルで:
+
+```bash
+cloudflared tunnel --url http://localhost:3000
+```
+
+以下のような行が表示されます:
+
+```
+Your quick Tunnel has been created! Visit it at:
+https://random-words-1234.trycloudflare.com
+```
+
+> クイックトンネルは起動ごとにランダムな URL になります。URL が変わった場合は `PUBLIC_BASE_URL` と Vonage ダッシュボードの Webhook の両方を更新してください。
+
+### 3. Vonage ダッシュボードで Webhook を登録
+
+1. <https://dashboard.vonage.com> → **Applications** → 対象アプリケーションを開く。
+2. **Messages** キャパビリティを有効化。
+3. 2 つの Webhook URL を設定（**どちらも `POST`**）:
+
+| フィールド | URL |
+| --- | --- |
+| Inbound URL | `https://random-words-1234.trycloudflare.com/webhooks/inbound-message` |
+| Status URL | `https://random-words-1234.trycloudflare.com/webhooks/message-status` |
+
+4. アプリケーションを保存。
+
+同じ URL は UI の **Webhook setup** にも表示されます（`PUBLIC_BASE_URL` から生成）。
+
+### 4. 疎通確認
+
+```bash
+# トンネル経由のヘルスチェック
+curl https://random-words-1234.trycloudflare.com/_/health
+# => {"status":"ok"}
+
+# Vonage の POST を模して受信 Webhook を叩く
+curl -X POST https://random-words-1234.trycloudflare.com/webhooks/inbound-message \
+  -H 'Content-Type: application/json' \
+  -d '{"channel":"rcs","message_type":"text","from":"819012345678","to":"YourAgentName","text":"hello from curl","message_uuid":"test-1","timestamp":"2026-01-01T00:00:00.000Z"}'
+# => {"ok":true}
+```
+
+### 5. エンドツーエンドのテスト手順
+
+1. UI を開き（例: <http://localhost:3000> または Vite の URL）、`DEMO_GATE_USER` / `DEMO_GATE_PASS` でサインイン。
+2. サイドパネルの **Customer number** に E.164 形式（`+` や `00` を付けない。例: `819012345678`）で顧客番号を入力し **Save**。
+3. メッセージを入力して **Send RCS** をクリック。テスト端末に届くことを確認。
+4. Status Webhook の受信に伴い、ステータスバッジが `submitted` → `delivered` に変わることを確認。
+5. テスト端末から返信。**Conversation** に表示され、**Webhook log** に生のペイロードが出ることを確認。
+6. 実機がない場合は **Simulate inbound**（`ENABLE_INBOUND_SIMULATION=true` が必要）でダミーのカスタマー返信を注入できます。
+
+### トラブルシューティング
+
+| 症状 | 確認ポイント |
+| --- | --- |
+| 受信 Webhook が来ない | トンネルは起動中か？ ダッシュボードの URL は一致しているか？ メソッドは `POST` か？ |
+| `401 invalid_signature` | `VONAGE_API_SIGNATURE_SECRET` がダッシュボードの署名シークレットと一致しているか。ローカルテスト中は未設定にして検証をスキップ可能。 |
+| ステータスが更新されない | Status URL を登録したか？ `/webhooks/message-status` が `200` を返しているか？ |
+| 秘密鍵エラーで送信できない | `VONAGE_PRIVATE_KEY_PATH` は正しいか？ ファイルは存在するか？ |
+| ログイン画面が出ない | `DEMO_GATE_USER` と `DEMO_GATE_PASS` の両方を設定したか？ `.env` 編集後はサーバーを再起動したか？ |
+
+---
+
+## API
+
+| メソッド | パス | 認証 | 説明 |
+| --- | --- | --- | --- |
+| GET | `/api/config` | 公開 | 非機密の設定、Webhook URL、認証状態 |
+| GET | `/api/auth/me` | 公開 | 現在のセッション状態 |
+| POST | `/api/auth/login` | 公開 | `{ "user", "pass" }` → セッション Cookie を発行 |
+| POST | `/api/auth/logout` | 公開 | セッションを破棄 |
+| GET | `/api/messages` | 公開 | メッセージ履歴と生の Webhook イベント |
+| POST | `/api/messages` | 必須 | `{ "text": "..." }` → RCS テキスト送信 |
+| GET | `/api/customer` | 公開 | 現在の顧客番号 |
+| POST | `/api/customer` | 必須 | `{ "customerNumber": "..." }` → 宛先を設定 |
+| POST | `/api/simulate-inbound` | 公開（フラグ制御） | `{ "text": "..." }` → ダミー受信メッセージを注入 |
+| POST | `/webhooks/inbound-message` | Vonage | Inbound Message Webhook |
+| POST | `/webhooks/message-status` | Vonage | Message Status Webhook |
+| GET | `/_/health` | 公開 | ヘルスチェック（Vonage Cloud Runtime 対応） |
+
+---
+
+## セキュリティ上の注意
+
+本アプリは**デモ用**です。本番利用の際は以下を検討してください:
+
+- パスワードは単純比較ではなくハッシュ化（bcrypt / argon2）する。
+- セッションは共有ストア（Redis など）に永続化し、シークレットをローテーションする。
+- Cookie 認証された状態変更エンドポイントには CSRF 対策を入れる。
+- レート制限と厳格な入力バリデーションを追加する。
+- `.env`、`keys/`、`private.key` は常にバージョン管理外に保つ。
+
+---
+
+## メモ
+
+- メッセージはメモリ内に保持されるため、サーバー再起動で消去されます。
+- `AUTO_REPLY_ON_INBOUND=true` にすると、受信メッセージをエコー返信します（スモークテスト用）。
+- Vonage Cloud Runtime では `VCR_PORT`、`PRIVATE_KEY`、`API_APPLICATION_ID`、`API_ACCOUNT_ID`、`API_ACCOUNT_SECRET` が自動注入され、ローカルの `.env` より優先されます。
+- **Phase 2**: `server/routes/webhooks.js` の受信処理と `server/send.js` の送信処理の間に LLM 応答生成を挿入します（例: Google Gemini を呼び出し、`sendRcsText(reply)` で返信）。

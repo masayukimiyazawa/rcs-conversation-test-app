@@ -1,100 +1,290 @@
 # RCS Test Console (Phase 1)
 
-Vonage Messages API を使って、エージェント側 Web UI から RCS テキストを送信し、カスタマーからの返信を Webhook で受け取るテストアプリケーションです。
+A test application that sends RCS text messages from an agent-side web UI via the **Vonage Messages API** and receives customer replies through **webhooks**.
 
-## 構成
+Phase 1 focuses on agent ↔ customer bidirectional text messaging. Phase 2 is planned to add LLM-based auto-replies (e.g. Google Gemini) to evolve the console into a chatbot.
 
-- Backend: Node.js + Express (`server/`)
-- Frontend: React + Vite (`src/`)
-- RCS: Vonage Messages API (`@vonage/server-sdk`)
-- Webhook 公開: Cloudflare Tunnel（ローカル開発）
+---
 
-## セットアップ
+## Overview
 
-### 1. 依存関係のインストール
+- **Purpose**: Verify RCS send/receive behavior end-to-end on a real test device before building a production chatbot.
+- **Agent side**: A React web console with login, a conversation view, message composer, customer number settings, and a raw webhook log.
+- **Customer side**: A real RCS-capable test device (sender ID and test device are assumed to be already provisioned in the Vonage dashboard).
+- **Webhook exposure**: Cloudflare Tunnel provides a public HTTPS URL for local development.
+
+Key features:
+
+- Send RCS text messages from the browser (max 3072 characters).
+- Receive inbound messages via the Vonage Inbound Message webhook.
+- Track delivery status (`submitted` → `delivered`, `rejected`, etc.) via the Message Status webhook.
+- Set/change the customer destination number from the UI (no need to hardcode it in `.env`).
+- Simulate inbound messages locally when no device is available (`ENABLE_INBOUND_SIMULATION=true`).
+- Optional auto-reply echo for smoke testing (`AUTO_REPLY_ON_INBOUND=true`).
+- Simple cookie-based login gate for the agent console (`DEMO_GATE_USER` / `DEMO_GATE_PASS`).
+
+---
+
+## Architecture
+
+```
+┌──────────────────────┐        HTTPS (webhooks)       ┌──────────────────────┐
+│  Customer RCS device │ ────────────────────────────▶ │  Cloudflare Tunnel   │
+└──────────────────────┘                                └──────────┬───────────┘
+           ▲                                                       │
+           │ RCS (Vonage Messages API)                             │ forwards
+           │                                                       ▼
+┌──────────┴───────────┐        send / receive          ┌──────────────────────┐
+│  Vonage Messages API │ ◀────────────────────────────▶ │  Express server      │
+└──────────────────────┘                                │  (Node.js, port 3000)│
+                                                        │                      │
+┌──────────────────────┐        JSON API / polling      │  /api/*              │
+│  Agent web console   │ ◀────────────────────────────▶ │  /webhooks/*         │
+│  (React + Vite)      │                                │  /_/health           │
+└──────────────────────┘                                └──────────────────────┘
+```
+
+### Components
+
+| Layer | Path | Responsibility |
+| --- | --- | --- |
+| Backend entry | `server/index.js` | Express app, static hosting of `dist/`, `/_/health`, VCR port support |
+| Config | `server/config.js` | Loads `.env`, normalizes numbers, resolves private key path, builds webhook URLs |
+| Vonage client | `server/vonageClient.js` | JWT auth client (Application ID + private key) |
+| Send | `server/send.js` | Sends RCS text through the Messages API and records the outbound message |
+| Webhooks | `server/routes/webhooks.js` | Handles `POST /webhooks/inbound-message` and `POST /webhooks/message-status` |
+| API | `server/routes/api.js` | Auth, config, messages, customer number, inbound simulation |
+| Auth | `server/auth.js` | In-memory cookie sessions (`rcs_session`, 8h TTL) |
+| Signature check | `server/verifySignature.js` | Optional webhook JWT verification when a signature secret is set |
+| Store | `server/store.js` | In-memory messages (max 300) and raw events (max 100) |
+| Frontend | `src/App.jsx`, `src/styles.css` | Login, chat UI, customer number panel, webhook log |
+| Dev proxy | `vite.config.js` | Proxies `/api` and `/webhooks` from Vite (5173) to Express (3000) |
+
+### Data flow
+
+**Outbound**
+
+1. Agent types a message in the React UI and clicks **Send RCS**.
+2. `POST /api/messages` → `sendRcsText()` → Vonage Messages API.
+3. The message is added to the in-memory store with status `submitted`.
+4. Vonage calls the Status webhook (`POST /webhooks/message-status`) and the stored status is updated.
+
+**Inbound**
+
+1. Customer replies on the RCS device.
+2. Vonage calls `POST /webhooks/inbound-message`.
+3. The payload is normalized (`server/normalize.js`) and stored.
+4. The React UI polls `GET /api/messages` every 2 seconds and renders the new message.
+
+> **Webhook HTTP method: both Inbound Message and Message Status endpoints are `POST`.** They are registered as `router.post(...)` in `server/routes/webhooks.js`, and the server returns `200` with `{ "ok": true }` so Vonage does not retry.
+
+---
+
+## Requirements
+
+- Node.js 24 (or a recent LTS)
+- A Vonage account with:
+  - An Application with the **Messages** capability enabled
+  - RCS sender ID provisioned
+  - An RCS-capable test device
+- [Cloudflare Tunnel](https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/downloads/) (`cloudflared`)
+
+---
+
+## Setup
+
+### 1. Install dependencies
 
 ```bash
 npm install
 ```
 
-### 2. 環境変数
+### 2. Create `.env`
 
 ```bash
 cp .env.example .env
 ```
 
-`.env` に以下を設定します（値はダッシュボードで確認してください）:
+Fill in the values (verify them in the Vonage dashboard):
 
-- `VONAGE_APPLICATION_ID`
-- `VONAGE_API_KEY`
-- `VONAGE_PRIVATE_KEY_DIR` / `VONAGE_PRIVATE_KEY_FILE`（例: `./keys` + `private.key`）
-- `RCS_SENDER_ID`（RCS エージェントの Sender ID）
-- `CUSTOMER_NUMBER`（E.164、先頭の `+` / `00` は不要）
-- `PUBLIC_BASE_URL`（後述の Cloudflare Tunnel URL）
-- 任意: `VONAGE_API_SIGNATURE_SECRET`（設定すると webhook JWT を検証します）
+```dotenv
+# Server
+PORT=3000
+PUBLIC_BASE_URL=https://your-tunnel.trycloudflare.com
 
-### 3. private.key の配置
+# Vonage application / Messages API
+VONAGE_APPLICATION_ID=00000000-0000-0000-0000-000000000000
+VONAGE_API_KEY=12345678
+VONAGE_API_SECRET=your_api_secret
+# VONAGE_API_SIGNATURE_SECRET=your_signature_secret
+
+# Private key path (relative to the project root or absolute)
+VONAGE_PRIVATE_KEY_PATH=./keys/private.key
+
+# RCS sender ID (optional initial customer number)
+RCS_SENDER_ID=YourAgentName
+# CUSTOMER_NUMBER=819012345678
+
+# Demo cookie auth (set both to enable login)
+DEMO_GATE_USER=demo
+DEMO_GATE_PASS=change-me
+# SESSION_COOKIE_NAME=rcs_session
+
+# Development flags
+ENABLE_INBOUND_SIMULATION=true
+AUTO_REPLY_ON_INBOUND=false
+```
+
+Notes:
+
+- `CUSTOMER_NUMBER` is optional. The customer number can be set from the web UI and is kept in memory; `.env` is only used as the initial value.
+- `DEMO_GATE_USER` and `DEMO_GATE_PASS` must **both** be set to enable the login screen. If either is empty, the console is open (a warning is logged at startup).
+- Set `VONAGE_API_SIGNATURE_SECRET` to enforce webhook signature verification. Without it, verification is skipped.
+
+### 3. Place the private key
 
 ```bash
 mkdir -p keys
-# ダッシュボードでダウンロードした秘密鍵を keys/private.key に配置
+# Put the private key downloaded from the dashboard at keys/private.key
 ```
 
-`.env` と `private.key` は `.gitignore` により Git 管理対象外です。リモートへ Push しないでください。
+`.env`, `keys/`, and `private.key` are excluded by `.gitignore`. **Never push them to a Git remote.**
 
-### 4. Webhook の公開
+### 4. Start the app
 
-```bash
-cloudflared tunnel --url http://localhost:3000
-```
-
-表示された `https://xxxx.trycloudflare.com` を `PUBLIC_BASE_URL` に設定し、Vonage Dashboard のアプリケーション → Messages capability に以下を登録します。
-
-- **Inbound URL**: `https://xxxx.trycloudflare.com/webhooks/inbound-message`
-- **Status URL**: `https://xxxx.trycloudflare.com/webhooks/message-status`
-
-同じ URL が UI 右上の `Webhook setup` にも表示されます。
-
-## 起動
+Development (Express + Vite with HMR):
 
 ```bash
 npm run dev
 ```
 
 - UI: <http://localhost:5173>
-- API / Webhook: <http://localhost:3000>
+- API / Webhooks: <http://localhost:3000>
 
-本番ビルドを確認する場合:
+Production-like build:
 
 ```bash
 npm run build
 npm start
-# http://localhost:3000 で UI も配信されます
+# UI is also served at http://localhost:3000
 ```
 
-## Phase 1 のテスト手順
+---
 
-1. 画面右の `Simulate inbound` で適当な文字列を投入し、受信表示を確認します（実機待ちの開発用）。
-2. 画面中央の入力欄からメッセージを送信します。
-3. 登録済みのテスト端末で RCS メッセージが届くことを確認します。
-4. テスト端末から返信し、`Webhook log` と会話一覧に反映されることを確認します。
-5. 送信メッセージのステータスが `submitted` → `delivered` に更新されることを確認します。
+## Testing with Cloudflare Tunnel
+
+Vonage webhooks must reach a public **HTTPS** URL. Use Cloudflare Tunnel to expose your local server.
+
+### 1. Start the app
+
+```bash
+npm run dev
+# or: npm run build && npm start
+```
+
+Make sure Express is listening on port `3000` (or set `PORT` and adjust the tunnel URL accordingly).
+
+### 2. Start Cloudflare Tunnel
+
+In a separate terminal:
+
+```bash
+cloudflared tunnel --url http://localhost:3000
+```
+
+Look for a line like:
+
+```
+Your quick Tunnel has been created! Visit it at:
+https://random-words-1234.trycloudflare.com
+```
+
+> Quick tunnels get a new random URL on each launch. If the URL changes, update both `PUBLIC_BASE_URL` and the Vonage dashboard webhooks.
+
+### 3. Register webhooks in the Vonage dashboard
+
+1. Open <https://dashboard.vonage.com> → **Applications** → your application.
+2. Enable the **Messages** capability.
+3. Set the two webhook URLs (**both are `POST`**):
+
+| Field | URL |
+| --- | --- |
+| Inbound URL | `https://random-words-1234.trycloudflare.com/webhooks/inbound-message` |
+| Status URL | `https://random-words-1234.trycloudflare.com/webhooks/message-status` |
+
+4. Save the application.
+
+The same URLs are shown in the UI under **Webhook setup** (derived from `PUBLIC_BASE_URL`).
+
+### 4. Verify connectivity
+
+```bash
+# Health check through the tunnel
+curl https://random-words-1234.trycloudflare.com/_/health
+# => {"status":"ok"}
+
+# Simulate a Vonage POST to the inbound webhook
+curl -X POST https://random-words-1234.trycloudflare.com/webhooks/inbound-message \
+  -H 'Content-Type: application/json' \
+  -d '{"channel":"rcs","message_type":"text","from":"819012345678","to":"YourAgentName","text":"hello from curl","message_uuid":"test-1","timestamp":"2026-01-01T00:00:00.000Z"}'
+# => {"ok":true}
+```
+
+### 5. End-to-end test procedure
+
+1. Open the UI (e.g. <http://localhost:3000> or the Vite URL), sign in with `DEMO_GATE_USER` / `DEMO_GATE_PASS`.
+2. Set the **Customer number** in the side panel (E.164 without `+` or `00`, e.g. `819012345678`) and click **Save**.
+3. Type a message and click **Send RCS**. Confirm it arrives on the test device.
+4. Watch the status badge change from `submitted` to `delivered` as the Status webhook arrives.
+5. Reply from the test device. The message should appear under **Conversation** and the raw payload under **Webhook log**.
+6. If you have no device, use **Simulate inbound** (requires `ENABLE_INBOUND_SIMULATION=true`) to inject a fake customer reply.
+
+### Troubleshooting
+
+| Symptom | Checks |
+| --- | --- |
+| No inbound webhook | Tunnel running? URL matches the dashboard exactly? Dashboard shows `POST`? |
+| `401 invalid_signature` | `VONAGE_API_SIGNATURE_SECRET` must match the dashboard's signature secret. Unset it to skip verification during local tests. |
+| No status updates | Status URL registered? `200` returned by `/webhooks/message-status`? |
+| Send fails with private key error | `VONAGE_PRIVATE_KEY_PATH` correct and the file exists? |
+| Login screen does not appear | Both `DEMO_GATE_USER` and `DEMO_GATE_PASS` set? Restart the server after editing `.env`. |
+
+---
 
 ## API
 
-| Method | Path | 説明 |
-| --- | --- | --- |
-| GET | `/api/config` | 非機密の設定と Webhook URL |
-| GET | `/api/messages` | メッセージ履歴と Webhook ログ |
-| POST | `/api/messages` | `{ "text": "..." }` で RCS テキスト送信 |
-| POST | `/api/simulate-inbound` | `{ "text": "..." }` で受信をシミュレート（`ENABLE_INBOUND_SIMULATION=true` のときのみ） |
-| POST | `/webhooks/inbound-message` | Vonage Inbound Message Webhook |
-| POST | `/webhooks/message-status` | Vonage Message Status Webhook |
-| GET | `/_/health` | ヘルスチェック（Vonage Cloud Runtime 対応） |
+| Method | Path | Auth | Description |
+| --- | --- | --- | --- |
+| GET | `/api/config` | Public | Non-secret config, webhook URLs, auth state |
+| GET | `/api/auth/me` | Public | Current session state |
+| POST | `/api/auth/login` | Public | `{ "user", "pass" }` → sets session cookie |
+| POST | `/api/auth/logout` | Public | Destroys the session |
+| GET | `/api/messages` | Public | Message history and raw webhook events |
+| POST | `/api/messages` | Required | `{ "text": "..." }` → send RCS text |
+| GET | `/api/customer` | Public | Current customer number |
+| POST | `/api/customer` | Required | `{ "customerNumber": "..." }` → set destination |
+| POST | `/api/simulate-inbound` | Public (flag-gated) | `{ "text": "..." }` → inject a fake inbound message |
+| POST | `/webhooks/inbound-message` | Vonage | Inbound Message webhook |
+| POST | `/webhooks/message-status` | Vonage | Message Status webhook |
+| GET | `/_/health` | Public | Health check (Vonage Cloud Runtime) |
 
-## メモ
+---
 
-- メッセージはメモリ内に保持するため、サーバー再起動で消去されます。
-- `AUTO_REPLY_ON_INBOUND=true` にすると、受信メッセージをエコー返信します。
-- Vonage Cloud Runtime では `VCR_PORT` / `PRIVATE_KEY` / `API_APPLICATION_ID` が自動注入され、ローカルの `.env` 設定より優先されます。
-- Phase 2 で LLM を追加する際は、`server/routes/webhooks.js` の受信処理と `server/send.js` の送信処理の間に応答生成を挿入してください。
+## Security notes
+
+This is a **demo** application. Before production use, consider:
+
+- Hashing passwords (bcrypt/argon2) instead of plain comparison.
+- Persisting sessions in a shared store (Redis) and rotating secrets.
+- CSRF protection for cookie-authenticated state-changing endpoints.
+- Rate limiting and stricter input validation.
+- Always keeping `.env`, `keys/`, and `private.key` out of version control.
+
+---
+
+## Notes
+
+- Messages are kept in memory and are lost on server restart.
+- `AUTO_REPLY_ON_INBOUND=true` echoes inbound messages (useful for smoke tests).
+- On Vonage Cloud Runtime, `VCR_PORT`, `PRIVATE_KEY`, `API_APPLICATION_ID`, `API_ACCOUNT_ID`, and `API_ACCOUNT_SECRET` are injected automatically and take precedence over local `.env`.
+- **Phase 2**: insert LLM response generation between inbound handling in `server/routes/webhooks.js` and sending in `server/send.js` (e.g. call Google Gemini, then `sendRcsText(reply)`).
