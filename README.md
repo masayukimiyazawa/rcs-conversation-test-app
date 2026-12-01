@@ -127,7 +127,7 @@ RCS_SENDER_ID=YourAgentName
 
 # Demo cookie auth (set both to enable login)
 DEMO_GATE_USER=demo
-DEMO_GATE_PASS=change-me
+DEMO_GATE_PASS="change-me"
 # SESSION_COOKIE_NAME=rcs_session
 
 # Development flags
@@ -139,6 +139,7 @@ Notes:
 
 - `CUSTOMER_NUMBER` is optional. The customer number can be set from the web UI and is kept in memory; `.env` is only used as the initial value.
 - `DEMO_GATE_USER` and `DEMO_GATE_PASS` must **both** be set to enable the login screen. If either is empty, the console is open (a warning is logged at startup).
+- If the password contains `#`, always wrap it in quotes, e.g. `DEMO_GATE_PASS="your#password"`. `dotenv` treats an unquoted `#` as the start of a comment, so unquoted `your#password` is loaded as `your`.
 - Set `VONAGE_API_SIGNATURE_SECRET` to enforce webhook signature verification. Without it, verification is skipped.
 
 ### 3. Place the private key
@@ -248,6 +249,7 @@ curl -X POST https://random-words-1234.trycloudflare.com/webhooks/inbound-messag
 | No status updates | Status URL registered? `200` returned by `/webhooks/message-status`? |
 | Send fails with private key error | `VONAGE_PRIVATE_KEY_PATH` correct and the file exists? |
 | Login screen does not appear | Both `DEMO_GATE_USER` and `DEMO_GATE_PASS` set? Restart the server after editing `.env`. |
+| `invalid_credentials` | Check username/password typos. If the password contains `#`, quote it in `.env` as `DEMO_GATE_PASS="your#password"` and restart the server. |
 
 ---
 

@@ -127,7 +127,7 @@ RCS_SENDER_ID=YourAgentName
 
 # デモ用 Cookie 認証（両方設定するとログインが必要）
 DEMO_GATE_USER=demo
-DEMO_GATE_PASS=change-me
+DEMO_GATE_PASS="change-me"
 # SESSION_COOKIE_NAME=rcs_session
 
 # 開発用フラグ
@@ -139,6 +139,7 @@ AUTO_REPLY_ON_INBOUND=false
 
 - `CUSTOMER_NUMBER` は任意です。顧客番号は Web UI から設定でき、メモリ上に保持されます。`.env` は初期値としてのみ使用されます。
 - `DEMO_GATE_USER` と `DEMO_GATE_PASS` は**両方**設定した場合のみログイン画面が有効になります。どちらかが空だとコンソールはオープン状態になります（起動時に警告が出力されます）。
+- パスワードに `#` が含まれる場合は必ずクォートで囲んでください。例: `DEMO_GATE_PASS="your#password"`。`dotenv` はクォートされていない `#` 以降をコメントとして扱うため、未クォートの `your#password` は `your` として読み込まれます。
 - `VONAGE_API_SIGNATURE_SECRET` を設定すると Webhook 署名検証が有効になります。未設定の場合は検証をスキップします。
 
 ### 3. private.key の配置
@@ -248,6 +249,7 @@ curl -X POST https://random-words-1234.trycloudflare.com/webhooks/inbound-messag
 | ステータスが更新されない | Status URL を登録したか？ `/webhooks/message-status` が `200` を返しているか？ |
 | 秘密鍵エラーで送信できない | `VONAGE_PRIVATE_KEY_PATH` は正しいか？ ファイルは存在するか？ |
 | ログイン画面が出ない | `DEMO_GATE_USER` と `DEMO_GATE_PASS` の両方を設定したか？ `.env` 編集後はサーバーを再起動したか？ |
+| `invalid_credentials` | ユーザー名/パスワードの入力ミスがないか確認。パスワードに `#` を含む場合は `.env` で `DEMO_GATE_PASS="your#password"` のようにクォートし、サーバーを再起動。 |
 
 ---
 
