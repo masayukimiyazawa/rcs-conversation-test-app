@@ -1,6 +1,11 @@
 import { Router } from 'express';
 import { config, getWebhookUrls } from '../config.js';
-import { listEvents, listMessages } from '../store.js';
+import {
+  listEvents,
+  listMessages,
+  getCustomerNumber,
+  setCustomerNumber,
+} from '../store.js';
 import { normalizeInbound } from '../normalize.js';
 import { sendRcsText } from '../send.js';
 import { addMessage, addRawEvent } from '../store.js';
@@ -10,13 +15,26 @@ const router = Router();
 router.get('/config', (req, res) => {
   res.json({
     rcsSenderId: config.rcsSenderId,
-    customerNumber: config.customerNumber,
+    customerNumber: getCustomerNumber() || config.customerNumber,
     privateKeyConfigured: config.privateKeyExists,
     simulationEnabled: config.enableSimulation,
     autoReply: config.autoReply,
     webhooks: getWebhookUrls(),
     publicBaseUrl: config.publicBaseUrl,
   });
+});
+
+router.get('/customer', (req, res) => {
+  res.json({ customerNumber: getCustomerNumber() || config.customerNumber });
+});
+
+router.post('/customer', (req, res) => {
+  const value = req.body?.customerNumber;
+  if (typeof value !== 'string' || !value.trim()) {
+    return res.status(400).json({ error: 'customerNumber is required' });
+  }
+  setCustomerNumber(value);
+  return res.json({ customerNumber: getCustomerNumber() });
 });
 
 router.get('/messages', (req, res) => {
@@ -28,12 +46,16 @@ router.get('/messages', (req, res) => {
 
 router.post('/messages', async (req, res) => {
   const text = req.body?.text;
+  const customerNumber = req.body?.customerNumber || getCustomerNumber() || config.customerNumber;
   if (typeof text !== 'string' || !text.trim()) {
     return res.status(400).json({ error: 'text is required' });
   }
+  if (!customerNumber) {
+    return res.status(400).json({ error: 'customerNumber is not set' });
+  }
 
   try {
-    const message = await sendRcsText(text);
+    const message = await sendRcsText(text, customerNumber);
     return res.status(201).json(message);
   } catch (error) {
     console.error('[api] Failed to send RCS message:', error?.message || error);
@@ -51,9 +73,10 @@ router.post('/simulate-inbound', (req, res) => {
     return res.status(400).json({ error: 'text is required' });
   }
 
+  const dynamicCustomerNumber = getCustomerNumber() || config.customerNumber;
   const payload = {
     to: config.rcsSenderId,
-    from: req.body?.from || config.customerNumber,
+    from: req.body?.from || dynamicCustomerNumber,
     channel: 'rcs',
     message_uuid: `sim_${Date.now()}`,
     timestamp: new Date().toISOString(),

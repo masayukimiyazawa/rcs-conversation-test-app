@@ -5,6 +5,8 @@ const messages = [];
 const events = [];
 let sequence = 0;
 
+let customerNumber = '';
+
 export function addMessage(message) {
   const item = {
     id: `m_${++sequence}`,
@@ -42,4 +44,13 @@ export function listMessages() {
 
 export function listEvents() {
   return events.slice().reverse();
+}
+
+export function getCustomerNumber() {
+  return customerNumber;
+}
+
+export function setCustomerNumber(value) {
+  customerNumber = String(value || '').replace(/^(?:\+|00)/, '').trim();
+  return customerNumber;
 }

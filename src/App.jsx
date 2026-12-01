@@ -15,6 +15,7 @@ export default function App() {
   const [events, setEvents] = useState([]);
   const [draft, setDraft] = useState('');
   const [simulationDraft, setSimulationDraft] = useState('');
+  const [customerDraft, setCustomerDraft] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
 
@@ -33,7 +34,10 @@ export default function App() {
   useEffect(() => {
     fetch('/api/config')
       .then((response) => response.json())
-      .then(setConfig)
+      .then((data) => {
+        setConfig(data);
+        setCustomerDraft(data.customerNumber || '');
+      })
       .catch((err) => setError(`Failed to load config: ${err.message}`));
 
     refresh();
@@ -60,6 +64,29 @@ export default function App() {
       await refresh();
     } catch (err) {
       setError(`Send failed: ${err.message}`);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function saveCustomerNumber(event) {
+    event.preventDefault();
+    const value = customerDraft.trim();
+    if (!value || busy) return;
+
+    setBusy(true);
+    setError('');
+    try {
+      const response = await fetch('/api/customer', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ customerNumber: value }),
+      });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.error || `HTTP ${response.status}`);
+      setConfig((prev) => ({ ...prev, customerNumber: data.customerNumber }));
+    } catch (err) {
+      setError(`Failed to save customer number: ${err.message}`);
     } finally {
       setBusy(false);
     }
@@ -168,6 +195,20 @@ export default function App() {
               Start <code>cloudflared tunnel --url http://localhost:3000</code>, then set the two URLs above
               in your Vonage application's Messages capability.
             </p>
+          </section>
+
+          <section className="panel">
+            <div className="panel-header"><h2>Customer number</h2></div>
+            <form className="simulator" onSubmit={saveCustomerNumber}>
+              <input
+                value={customerDraft}
+                onChange={(event) => setCustomerDraft(event.target.value)}
+                placeholder="Customer number in E.164 (e.g. 819012345678)"
+                disabled={busy}
+              />
+              <button type="submit" disabled={busy || !customerDraft.trim()}>Save</button>
+              <p className="hint">Set the destination number for RCS sending. No leading + or 00.</p>
+            </form>
           </section>
 
           {config?.simulationEnabled && (
