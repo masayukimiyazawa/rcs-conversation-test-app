@@ -54,6 +54,39 @@ h2 { margin: 0; font-size: 15px; letter-spacing: 0.02em; }
   font-size: 13px;
 }
 
+.error-text {
+  color: #fca5a5;
+  font-size: 12px;
+  margin: 8px 0;
+}
+
+.login-panel {
+  max-width: 360px;
+  margin: 120px auto 0;
+  padding: 24px;
+}
+
+.login-panel h2 {
+  margin: 0 0 16px;
+  text-align: center;
+}
+
+.login-panel form {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.login-panel input {
+  width: 100%;
+  padding: 10px 12px;
+}
+
+.login-panel button {
+  width: 100%;
+  margin-top: 8px;
+}
+
 .columns {
   display: grid;
   grid-template-columns: minmax(0, 1fr) 340px;

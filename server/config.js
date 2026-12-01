@@ -25,6 +25,10 @@ export const config = {
   customerNumber: normalizeNumber(process.env.CUSTOMER_NUMBER),
   enableSimulation: process.env.ENABLE_INBOUND_SIMULATION === 'true',
   autoReply: process.env.AUTO_REPLY_ON_INBOUND === 'true',
+  demoGateUser: process.env.DEMO_GATE_USER || '',
+  demoGatePass: process.env.DEMO_GATE_PASS || '',
+  sessionCookieName: process.env.SESSION_COOKIE_NAME || 'rcs_session',
+  authEnabled: Boolean(process.env.DEMO_GATE_USER && process.env.DEMO_GATE_PASS),
 };
 
 export function getWebhookUrls() {
@@ -47,5 +51,8 @@ export function logConfigWarnings() {
   }
   if (!config.signatureSecret) {
     console.warn('[config] VONAGE_API_SIGNATURE_SECRET is not set; webhook signature verification is disabled.');
+  }
+  if (!config.authEnabled) {
+    console.warn('[config] DEMO_GATE_USER / DEMO_GATE_PASS not set; console is open (no authentication).');
   }
 }

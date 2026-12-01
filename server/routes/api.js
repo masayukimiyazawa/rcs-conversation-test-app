@@ -1,4 +1,5 @@
 import { Router } from 'express';
+import cookieParser from 'cookie-parser';
 import { config, getWebhookUrls } from '../config.js';
 import {
   listEvents,
@@ -9,8 +10,42 @@ import {
 import { normalizeInbound } from '../normalize.js';
 import { sendRcsText } from '../send.js';
 import { addMessage, addRawEvent } from '../store.js';
+import {
+  isAuthenticated,
+  getSessionUser,
+  createSession,
+  destroySession,
+  requireAuth,
+} from '../auth.js';
 
 const router = Router();
+router.use(cookieParser());
+
+router.get('/auth/me', (req, res) => {
+  res.json({
+    authenticated: isAuthenticated(req),
+    user: getSessionUser(req) || null,
+  });
+});
+
+router.post('/auth/login', (req, res) => {
+  if (!config.authEnabled) {
+    return res.status(403).json({ error: 'authentication is not configured' });
+  }
+
+  const { user, pass } = req.body || {};
+  if (user === config.demoGateUser && pass === config.demoGatePass) {
+    createSession(res, { user });
+    return res.json({ ok: true, user });
+  }
+
+  return res.status(401).json({ error: 'invalid_credentials' });
+});
+
+router.post('/auth/logout', (req, res) => {
+  destroySession(req, res);
+  return res.json({ ok: true });
+});
 
 router.get('/config', (req, res) => {
   res.json({
@@ -21,6 +56,8 @@ router.get('/config', (req, res) => {
     autoReply: config.autoReply,
     webhooks: getWebhookUrls(),
     publicBaseUrl: config.publicBaseUrl,
+    authEnabled: config.authEnabled,
+    authenticated: isAuthenticated(req),
   });
 });
 
@@ -28,7 +65,7 @@ router.get('/customer', (req, res) => {
   res.json({ customerNumber: getCustomerNumber() || config.customerNumber });
 });
 
-router.post('/customer', (req, res) => {
+router.post('/customer', requireAuth, (req, res) => {
   const value = req.body?.customerNumber;
   if (typeof value !== 'string' || !value.trim()) {
     return res.status(400).json({ error: 'customerNumber is required' });
@@ -44,7 +81,7 @@ router.get('/messages', (req, res) => {
   });
 });
 
-router.post('/messages', async (req, res) => {
+router.post('/messages', requireAuth, async (req, res) => {
   const text = req.body?.text;
   const customerNumber = req.body?.customerNumber || getCustomerNumber() || config.customerNumber;
   if (typeof text !== 'string' || !text.trim()) {
