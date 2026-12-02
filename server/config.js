@@ -35,6 +35,8 @@ const privateKeyPath = path.resolve(
   process.env.VONAGE_PRIVATE_KEY_PATH || './keys/private.key',
 );
 
+const vonageAuthMode = (process.env.VONAGE_AUTH_MODE || 'jwt').toLowerCase();
+
 export const config = {
   port: Number(process.env.PORT || 3000),
   publicBaseUrl: String(resolved.publicBaseUrl || '').replace(/\/$/, ''),
@@ -46,6 +48,7 @@ export const config = {
   privateKeyExists: fs.existsSync(privateKeyPath) || Boolean(resolved.privateKey),
   rcsSenderId: process.env.RCS_SENDER_ID || '',
   customerNumber: normalizeNumber(process.env.CUSTOMER_NUMBER),
+  vonageAuthMode,
   enableSimulation: process.env.ENABLE_INBOUND_SIMULATION === 'true',
   autoReply: process.env.AUTO_REPLY_ON_INBOUND === 'true',
   demoGateUser: process.env.DEMO_GATE_USER || '',
@@ -65,12 +68,21 @@ export function getWebhookUrls() {
 export function logConfigWarnings() {
   const missing = [];
   if (!config.applicationId) missing.push('VONAGE_APPLICATION_ID');
-  if (!config.privateKeyExists) missing.push(`private key (${privateKeyPath})`);
+  if (config.vonageAuthMode === 'api_key') {
+    if (!config.apiKey || !config.apiSecret) {
+      missing.push('VONAGE_API_KEY / VONAGE_API_SECRET (required for VONAGE_AUTH_MODE=api_key)');
+    }
+  } else if (!config.privateKeyExists) {
+    missing.push(`private key (${privateKeyPath})`);
+  }
   if (!config.rcsSenderId) missing.push('RCS_SENDER_ID');
   if (!config.customerNumber) missing.push('CUSTOMER_NUMBER');
 
   if (missing.length) {
     console.warn(`[config] Missing or not found: ${missing.join(', ')}`);
+  }
+  if (config.vonageAuthMode === 'api_key') {
+    console.warn('[config] VONAGE_AUTH_MODE=api_key: using API key/secret Basic auth instead of JWT.');
   }
   if (!config.signatureSecret) {
     console.warn('[config] VONAGE_API_SIGNATURE_SECRET is not set; webhook signature verification is disabled.');

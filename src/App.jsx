@@ -312,10 +312,10 @@ export default function App() {
           <p className="subtitle">Vonage Messages API · Phase 1 (Agent side)</p>
         </div>
         <div className="badges">
-          <span
-            className={`badge ${config.privateKeyConfigured ? 'ok' : 'warn'}`}
-          >
-            Private key {config.privateKeyConfigured ? 'ready' : 'missing'}
+          <span className={`badge ${config.authConfigured ? 'ok' : 'warn'}`}>
+            {config.authMode === 'api_key'
+              ? `Auth: API key ${config.authConfigured ? 'ready' : 'missing'}`
+              : `Private key ${config.authConfigured ? 'ready' : 'missing'}`}
           </span>
           <span className="badge info">{config.autoReply ? 'Auto reply ON' : 'Auto reply OFF'}</span>
           <button

@@ -52,6 +52,11 @@ router.get('/config', (req, res) => {
     rcsSenderId: config.rcsSenderId,
     customerNumber: getCustomerNumber() || config.customerNumber,
     privateKeyConfigured: config.privateKeyExists,
+    authMode: config.vonageAuthMode,
+    authConfigured:
+      config.vonageAuthMode === 'api_key'
+        ? Boolean(config.apiKey && config.apiSecret)
+        : config.privateKeyExists,
     simulationEnabled: config.enableSimulation,
     autoReply: config.autoReply,
     webhooks: getWebhookUrls(),

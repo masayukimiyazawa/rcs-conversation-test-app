@@ -25,7 +25,7 @@ instance:
         - name: AUTO_REPLY_ON_INBOUND
           value: "false"
         - name: DEMO_GATE_USER
-          value: "demo"
+          value: "demo937"
         - name: DEMO_GATE_PASS
           secret: DEMO_GATE_PASS
     # VCR injects VCR_PORT, VCR_PRIVATE_KEY, VCR_API_APPLICATION_ID,

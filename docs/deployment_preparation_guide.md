@@ -78,6 +78,8 @@ vcr secret create --name DEMO_GATE_PASS --value "your-console-password"
 vcr secret update --name DEMO_GATE_PASS --value "your-console-password"
 ```
 
+`vcr app generate-keys` は Application の鍵ペアをローテーションするため、ローカルの `private.key` では JWT 認証が通らなくなります。ローカル開発を続ける場合は `.env` に `VONAGE_AUTH_MODE=api_key` を設定してください（`VONAGE_API_KEY` / `VONAGE_API_SECRET` で Basic 認証）。VCR 上は既定の JWT モードです。
+
 `vcr.yml` では以下のように参照します。
 
 ```yaml

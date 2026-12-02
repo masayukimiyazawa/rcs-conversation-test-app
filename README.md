@@ -280,6 +280,8 @@ vcr secret create --name DEMO_GATE_PASS --value "your-console-password"
 vcr secret update --name DEMO_GATE_PASS --value "your-console-password"
 ```
 
+> `vcr app generate-keys` rotates the application key pair. The local `private.key` then stops working for JWT auth. To keep local development working, set `VONAGE_AUTH_MODE=api_key` in `.env` (uses `VONAGE_API_KEY` / `VONAGE_API_SECRET`) or issue a new key pair and update both local and VCR consistently. VCR deployments keep the default JWT mode.
+
 ### Deploy
 
 ```bash
