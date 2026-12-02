@@ -55,18 +55,22 @@ export default function App() {
     }
   }, []);
 
+  const loadConfig = useCallback(async () => {
+    const response = await apiFetch('/api/config');
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    const data = await response.json();
+    setConfig(data);
+    setCustomerDraft(data.customerNumber || '');
+    return data;
+  }, []);
+
   useEffect(() => {
     let mounted = true;
 
     async function load() {
       try {
-        const response = await apiFetch('/api/config');
-        const data = await response.json();
-        if (mounted) {
-          setConfig(data);
-          setCustomerDraft(data.customerNumber || '');
-          setAuthChecked(true);
-        }
+        await loadConfig();
+        if (mounted) setAuthChecked(true);
       } catch (err) {
         if (err.message === 'UNAUTHENTICATED') {
           if (mounted) setAuthChecked(true);
@@ -75,19 +79,17 @@ export default function App() {
           setAuthChecked(true);
         }
       }
-
-      if (mounted) {
-        refresh();
-        const timer = setInterval(refresh, POLL_INTERVAL_MS);
-        return () => clearInterval(timer);
-      }
     }
 
     load();
+    refresh();
+    const timer = setInterval(refresh, POLL_INTERVAL_MS);
+
     return () => {
       mounted = false;
+      clearInterval(timer);
     };
-  }, [refresh]);
+  }, [loadConfig, refresh]);
 
   async function handleLogin(event) {
     event.preventDefault();
@@ -102,11 +104,13 @@ export default function App() {
         body: JSON.stringify({ user: loginUser, pass: loginPass }),
       });
 
+      const data = await response.json();
       if (!response.ok) {
-        const data = await response.json();
         throw new Error(data.error || `HTTP ${response.status}`);
       }
 
+      setLoginPass('');
+      await loadConfig();
       await refresh();
     } catch (err) {
       setLoginError(err.message === 'UNAUTHENTICATED' ? 'Invalid user or password' : err.message);
