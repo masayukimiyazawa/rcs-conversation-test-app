@@ -36,6 +36,7 @@ const privateKeyPath = path.resolve(
 );
 
 const vonageAuthMode = (process.env.VONAGE_AUTH_MODE || 'jwt').toLowerCase();
+const maxUploadMb = Number(process.env.MAX_UPLOAD_MB || 25);
 
 export const config = {
   port: Number(process.env.PORT || 3000),
@@ -49,6 +50,9 @@ export const config = {
   rcsSenderId: process.env.RCS_SENDER_ID || '',
   customerNumber: normalizeNumber(process.env.CUSTOMER_NUMBER),
   vonageAuthMode,
+  uploadDir: path.resolve(process.env.UPLOAD_DIR || './uploads'),
+  maxUploadBytes: (Number.isFinite(maxUploadMb) && maxUploadMb > 0 ? maxUploadMb : 25) * 1024 * 1024,
+  maxUploadMb: Number.isFinite(maxUploadMb) && maxUploadMb > 0 ? maxUploadMb : 25,
   enableSimulation: process.env.ENABLE_INBOUND_SIMULATION === 'true',
   autoReply: process.env.AUTO_REPLY_ON_INBOUND === 'true',
   demoGateUser: process.env.DEMO_GATE_USER || '',
@@ -57,8 +61,12 @@ export const config = {
   authEnabled: Boolean(process.env.DEMO_GATE_USER && process.env.DEMO_GATE_PASS),
 };
 
+export function getPublicBaseUrl() {
+  return config.publicBaseUrl || `http://localhost:${config.port}`;
+}
+
 export function getWebhookUrls() {
-  const base = config.publicBaseUrl || `http://localhost:${config.port}`;
+  const base = getPublicBaseUrl();
   return {
     inbound: `${base}/webhooks/inbound-message`,
     status: `${base}/webhooks/message-status`,

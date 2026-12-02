@@ -1,3 +1,4 @@
+import { Readable } from 'node:stream';
 import { Router } from 'express';
 import cookieParser from 'cookie-parser';
 import { config, getWebhookUrls } from '../config.js';
@@ -8,8 +9,16 @@ import {
   setCustomerNumber,
 } from '../store.js';
 import { normalizeInbound } from '../normalize.js';
-import { sendRcsText } from '../send.js';
+import { sendRcsMedia, sendRcsText } from '../send.js';
 import { addMessage, addRawEvent } from '../store.js';
+import {
+  detectRcsType,
+  isAllowedVonageMediaUrl,
+  RCS_MEDIA_TYPES,
+  toPublicMediaUrl,
+  uploadMedia,
+} from '../media.js';
+import { getMediaAuthHeader } from '../vonageClient.js';
 import {
   isAuthenticated,
   getSessionUser,
@@ -59,6 +68,8 @@ router.get('/config', (req, res) => {
         : config.privateKeyExists,
     simulationEnabled: config.enableSimulation,
     autoReply: config.autoReply,
+    maxUploadMb: config.maxUploadMb,
+    mediaTypes: RCS_MEDIA_TYPES,
     webhooks: getWebhookUrls(),
     publicBaseUrl: config.publicBaseUrl,
     authEnabled: config.authEnabled,
@@ -102,6 +113,97 @@ router.post('/messages', requireAuth, async (req, res) => {
   } catch (error) {
     console.error('[api] Failed to send RCS message:', error?.message || error);
     return res.status(502).json({ error: error?.message || 'failed_to_send' });
+  }
+});
+
+// Upload a local file and store it under the public /media path so Vonage
+// can fetch it when sending the RCS media message.
+router.post('/media', requireAuth, (req, res) => {
+  uploadMedia(req, res, (error) => {
+    if (error) {
+      if (error.code === 'LIMIT_FILE_SIZE') {
+        return res
+          .status(413)
+          .json({ error: `file_too_large (max ${config.maxUploadMb} MB)` });
+      }
+      const status = error.status || 400;
+      return res.status(status).json({ error: error.message || 'upload_failed' });
+    }
+    if (!req.file) return res.status(400).json({ error: 'file is required' });
+
+    const detected = detectRcsType(req.file.mimetype, req.file.originalname);
+    const path = `/media/${encodeURIComponent(req.file.filename)}`;
+    return res.status(201).json({
+      url: toPublicMediaUrl(req.file.filename),
+      path,
+      type: detected?.type || 'file',
+      fileName: req.file.originalname,
+      mimeType: req.file.mimetype,
+      size: req.file.size,
+    });
+  });
+});
+
+router.post('/messages/media', requireAuth, async (req, res) => {
+  const { url, type, fileName, mimeType, size } = req.body || {};
+  const customerNumber =
+    req.body?.customerNumber || getCustomerNumber() || config.customerNumber;
+
+  if (!customerNumber) {
+    return res.status(400).json({ error: 'customerNumber is not set' });
+  }
+
+  try {
+    const message = await sendRcsMedia(
+      { url, type, fileName, mimeType, size },
+      customerNumber,
+    );
+    return res.status(201).json(message);
+  } catch (error) {
+    console.error('[api] Failed to send RCS media:', error?.message || error);
+    return res.status(502).json({ error: error?.message || 'failed_to_send' });
+  }
+});
+
+// Proxy inbound Vonage media so the browser can display it. Standard inbound
+// media URLs are public, but Enhanced Inbound Media Security requires a JWT
+// or Basic auth header, which the browser cannot supply directly.
+router.get('/media/inbound', requireAuth, async (req, res) => {
+  const target = String(req.query.url || '');
+  if (!isAllowedVonageMediaUrl(target)) {
+    return res.status(400).json({ error: 'invalid_media_url' });
+  }
+
+  const headers = {};
+  const authorization = getMediaAuthHeader();
+  if (authorization) headers.Authorization = authorization;
+  if (req.headers.range) headers.Range = req.headers.range;
+
+  try {
+    const upstream = await fetch(target, { headers });
+    if ((!upstream.ok && upstream.status !== 206) || !upstream.body) {
+      return res.status(502).json({ error: `media_fetch_failed_${upstream.status}` });
+    }
+
+    res.status(upstream.status);
+    for (const name of [
+      'content-type',
+      'content-length',
+      'content-range',
+      'accept-ranges',
+      'content-disposition',
+    ]) {
+      const value = upstream.headers.get(name);
+      if (value) res.setHeader(name, value);
+    }
+    res.setHeader('Cache-Control', 'private, max-age=3600');
+    Readable.fromWeb(upstream.body).pipe(res);
+  } catch (error) {
+    console.error('[api] Failed to fetch inbound media:', error?.message || error);
+    if (!res.headersSent) {
+      return res.status(502).json({ error: 'media_fetch_failed' });
+    }
+    return res.end();
   }
 });
 

@@ -10,6 +10,7 @@ private.key
 node_modules/
 dist/
 .vite/
+uploads/
 
 # OS / ログ
 .DS_Store

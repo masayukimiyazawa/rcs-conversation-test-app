@@ -10,12 +10,14 @@ function formatTime(value) {
 }
 
 async function apiFetch(input, options = {}) {
+  const { headers, ...rest } = options;
+  const isFormData = typeof FormData !== 'undefined' && rest.body instanceof FormData;
   const response = await fetch(input, {
+    ...rest,
     headers: {
-      'Content-Type': 'application/json',
-      ...options.headers,
+      ...(isFormData ? {} : { 'Content-Type': 'application/json' }),
+      ...(headers || {}),
     },
-    ...options,
   });
 
   if (response.status === 401) {
@@ -25,11 +27,64 @@ async function apiFetch(input, options = {}) {
   return response;
 }
 
+function inboundMediaSrc(url) {
+  if (!url) return '';
+  return `/api/media/inbound?url=${encodeURIComponent(url)}`;
+}
+
+function formatSize(bytes) {
+  const value = Number(bytes) || 0;
+  if (value <= 0) return '';
+  if (value < 1024) return `${value} B`;
+  if (value < 1024 * 1024) return `${(value / 1024).toFixed(1)} KB`;
+  return `${(value / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+function MediaAttachment({ type, media }) {
+  if (!media?.url) return null;
+  const src = media.proxy ? inboundMediaSrc(media.url) : media.path || media.url;
+  const label = media.fileName || media.url.split('/').pop() || 'attachment';
+
+  if (type === 'image') {
+    return (
+      <a className="media-attachment" href={src} target="_blank" rel="noreferrer">
+        <img src={src} alt={label} loading="lazy" />
+      </a>
+    );
+  }
+
+  if (type === 'video') {
+    return (
+      <div className="media-attachment">
+        <video src={src} controls preload="metadata" />
+      </div>
+    );
+  }
+
+  if (type === 'audio') {
+    return (
+      <div className="media-attachment">
+        <audio src={src} controls preload="metadata" />
+      </div>
+    );
+  }
+
+  return (
+    <a className="media-attachment file" href={src} target="_blank" rel="noreferrer">
+      <span className="file-icon">📄</span>
+      <span>{label}</span>
+      {media.size > 0 && <span className="muted">{formatSize(media.size)}</span>}
+    </a>
+  );
+}
+
 export default function App() {
   const [config, setConfig] = useState(null);
   const [messages, setMessages] = useState([]);
   const [events, setEvents] = useState([]);
   const [draft, setDraft] = useState('');
+  const [mediaDraft, setMediaDraft] = useState(null);
+  const [mediaInputKey, setMediaInputKey] = useState(0);
   const [simulationDraft, setSimulationDraft] = useState('');
   const [customerDraft, setCustomerDraft] = useState('');
   const [loginUser, setLoginUser] = useState('');
@@ -160,6 +215,45 @@ export default function App() {
         setConfig((prev) => ({ ...prev, authenticated: false }));
       } else {
         setError(`Send failed: ${err.message}`);
+      }
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function sendMedia(event) {
+    event.preventDefault();
+    if (!mediaDraft || busy) return;
+
+    setBusy(true);
+    setError('');
+    try {
+      const form = new FormData();
+      form.append('file', mediaDraft);
+      const uploadResponse = await apiFetch('/api/media', {
+        method: 'POST',
+        body: form,
+      });
+      const uploaded = await uploadResponse.json();
+      if (!uploadResponse.ok) {
+        throw new Error(uploaded.error || `HTTP ${uploadResponse.status}`);
+      }
+
+      const sendResponse = await apiFetch('/api/messages/media', {
+        method: 'POST',
+        body: JSON.stringify(uploaded),
+      });
+      const data = await sendResponse.json();
+      if (!sendResponse.ok) throw new Error(data.error || `HTTP ${sendResponse.status}`);
+
+      setMediaDraft(null);
+      setMediaInputKey((value) => value + 1);
+      await refresh();
+    } catch (err) {
+      if (err.message === 'UNAUTHENTICATED') {
+        setConfig((prev) => ({ ...prev, authenticated: false }));
+      } else {
+        setError(`Media send failed: ${err.message}`);
       }
     } finally {
       setBusy(false);
@@ -365,7 +459,10 @@ export default function App() {
                     <span className={`status-tag ${message.status}`}>{message.status}</span>
                   )}
                 </div>
-                <div className="message-body">{message.text}</div>
+                {message.media && (
+                  <MediaAttachment type={message.type} media={message.media} />
+                )}
+                {message.text && <div className="message-body">{message.text}</div>}
                 {message.messageUuid && <div className="uuid">{message.messageUuid}</div>}
               </article>
             ))}
@@ -386,6 +483,34 @@ export default function App() {
               disabled={busy || !draft.trim() || !config.customerNumber}
             >
               Send RCS
+            </button>
+          </form>
+
+          <form className="composer media-composer" onSubmit={sendMedia}>
+            <div className="media-picker">
+              <input
+                key={mediaInputKey}
+                type="file"
+                accept="image/jpeg,image/png,video/mp4,video/webm,video/x-m4v,application/pdf"
+                onChange={(event) => setMediaDraft(event.target.files?.[0] || null)}
+                disabled={busy || !config.customerNumber}
+              />
+              <span className="hint">
+                Image (JPG/PNG), video (MP4/WebM), or PDF · max{' '}
+                {config.maxUploadMb || 25} MB
+              </span>
+              {mediaDraft && (
+                <span className="muted">
+                  {mediaDraft.name} · {formatSize(mediaDraft.size)}
+                </span>
+              )}
+            </div>
+            <button
+              className="primary"
+              type="submit"
+              disabled={busy || !mediaDraft || !config.customerNumber}
+            >
+              {busy ? 'Sending…' : 'Send media'}
             </button>
           </form>
         </section>

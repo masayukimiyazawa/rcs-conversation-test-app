@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import { Vonage } from '@vonage/server-sdk';
+import { JWT } from '@vonage/jwt';
 import { config } from './config.js';
 
 let client = null;
@@ -42,4 +43,22 @@ export function getVonageClient() {
     }
   }
   return client;
+}
+
+// Used by the inbound media proxy. Vonage's "Enhanced Inbound Media Security"
+// requires a Bearer JWT for GET /v3/media; standard mode also accepts it.
+export function getMediaAuthHeader() {
+  if (config.vonageAuthMode === 'api_key') {
+    if (!config.apiKey || !config.apiSecret) return '';
+    const basic = Buffer.from(`${config.apiKey}:${config.apiSecret}`).toString('base64');
+    return `Basic ${basic}`;
+  }
+
+  try {
+    const token = new JWT().tokenGenerate(config.applicationId, resolvePrivateKey());
+    return `Bearer ${token}`;
+  } catch (error) {
+    console.error('[vonage] Unable to generate JWT for inbound media:', error.message);
+    return '';
+  }
 }

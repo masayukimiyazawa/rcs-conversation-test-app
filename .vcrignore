@@ -11,6 +11,7 @@ private.key
 node_modules/
 dist/
 .vite/
+uploads/
 
 # Git / OS / ログ
 .git/

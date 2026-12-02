@@ -1,8 +1,8 @@
 # RCS Test Console (Phase 1)
 
-A test application that sends RCS text messages from an agent-side web UI via the **Vonage Messages API** and receives customer replies through **webhooks**.
+A test application that sends RCS text and media messages from an agent-side web UI via the **Vonage Messages API** and receives customer replies through **webhooks**.
 
-Phase 1 focuses on agent ↔ customer bidirectional text messaging. Phase 2 is planned to add LLM-based auto-replies (e.g. Google Gemini) to evolve the console into a chatbot.
+Phase 1 focuses on agent ↔ customer bidirectional text and rich media messaging. Phase 2 is planned to add LLM-based auto-replies (e.g. Google Gemini) to evolve the console into a chatbot.
 
 ---
 
@@ -16,6 +16,8 @@ Phase 1 focuses on agent ↔ customer bidirectional text messaging. Phase 2 is p
 Key features:
 
 - Send RCS text messages from the browser (max 3072 characters).
+- Send RCS image (JPG/PNG), video (MP4/WebM/M4V), and PDF attachments from the browser.
+- Display inbound media (image, video, audio, file) inline in the conversation.
 - Receive inbound messages via the Vonage Inbound Message webhook.
 - Track delivery status (`submitted` → `delivered`, `rejected`, etc.) via the Message Status webhook.
 - Set/change the customer destination number from the UI (no need to hardcode it in `.env`).
@@ -51,14 +53,15 @@ Key features:
 | Backend entry | `server/index.js` | Express app, static hosting of `dist/`, `/_/health`, VCR port support |
 | Config | `server/config.js` | Loads `.env`, normalizes numbers, resolves private key path, builds webhook URLs |
 | Vonage client | `server/vonageClient.js` | JWT auth client (Application ID + private key) |
-| Send | `server/send.js` | Sends RCS text through the Messages API and records the outbound message |
+| Send | `server/send.js` | Sends RCS text/media through the Messages API and records the outbound message |
+| Media | `server/media.js` | Upload validation (MIME/extension), local storage under `uploads/`, public `/media/*` URLs |
 | Webhooks | `server/routes/webhooks.js` | Handles `POST /webhooks/inbound-message` and `POST /webhooks/message-status` |
-| API | `server/routes/api.js` | Auth, config, messages, customer number, inbound simulation |
+| API | `server/routes/api.js` | Auth, config, messages, media upload/send, inbound media proxy, customer number |
 | Auth | `server/auth.js` | In-memory cookie sessions (`rcs_session`, 8h TTL) |
 | Signature check | `server/verifySignature.js` | Optional webhook JWT verification when a signature secret is set |
 | Store | `server/store.js` | In-memory messages (max 300) and raw events (max 100) |
-| Frontend | `src/App.jsx`, `src/styles.css` | Login, chat UI, customer number panel, webhook log |
-| Dev proxy | `vite.config.js` | Proxies `/api` and `/webhooks` from Vite (5173) to Express (3000) |
+| Frontend | `src/App.jsx`, `src/styles.css` | Login, chat UI, media composer, customer number panel, webhook log |
+| Dev proxy | `vite.config.js` | Proxies `/api`, `/webhooks`, and `/media` from Vite (5173) to Express (3000) |
 
 ### Data flow
 
@@ -69,14 +72,30 @@ Key features:
 3. The message is added to the in-memory store with status `submitted`.
 4. Vonage calls the Status webhook (`POST /webhooks/message-status`) and the stored status is updated.
 
+**Outbound media**
+
+1. Agent selects an image/video/PDF and clicks **Send media**.
+2. `POST /api/media` stores the file under `uploads/` and returns a public `/media/<file>` URL.
+3. `POST /api/messages/media` → `sendRcsMedia()` → Vonage Messages API (`image`, `video`, or `file`).
+4. Vonage fetches the public media URL, so it must be reachable over HTTPS (`PUBLIC_BASE_URL` or the VCR URL).
+
 **Inbound**
 
 1. Customer replies on the RCS device.
 2. Vonage calls `POST /webhooks/inbound-message`.
-3. The payload is normalized (`server/normalize.js`) and stored.
-4. The React UI polls `GET /api/messages` every 2 seconds and renders the new message.
+3. The payload is normalized (`server/normalize.js`) and stored; media metadata is kept.
+4. The React UI polls `GET /api/messages` every 2 seconds and renders text or media.
+5. Inbound media from Vonage is proxied through `GET /api/media/inbound` so it also works with Enhanced Inbound Media Security.
 
 > **Webhook HTTP method: both Inbound Message and Message Status endpoints are `POST`.** They are registered as `router.post(...)` in `server/routes/webhooks.js`, and the server returns `200` with `{ "ok": true }` so Vonage does not retry.
+
+### Rich media notes
+
+- Outbound types: `image` (JPG/PNG), `video` (MP4/WebM/M4V), `file` (PDF). RCS `audio` is **inbound-only** via the Vonage Messages API.
+- Uploaded files are stored under `UPLOAD_DIR` (default `./uploads`) and served at `/media/<file>` with `MAX_UPLOAD_MB` (default 25 MB) as the size limit.
+- Vonage requires a publicly reachable HTTPS media URL. Locally, set `PUBLIC_BASE_URL` to your Cloudflare Tunnel URL (or deploy to VCR).
+- On VCR the local filesystem is ephemeral: uploaded media disappears on redeploy or restart. For durable media, use object storage (S3/GCS) and send the public URL.
+- Inbound media is proxied through `/api/media/inbound?url=...`, which only allows HTTPS `*.vonage.com` / `*.nexmo.com` hosts and adds JWT/Basic auth when needed.
 
 ---
 
@@ -323,6 +342,9 @@ vcr deploy --project-name rcs-test-app --instance-name dev
 | POST | `/api/auth/logout` | Public | Destroys the session |
 | GET | `/api/messages` | Public | Message history and raw webhook events |
 | POST | `/api/messages` | Required | `{ "text": "..." }` → send RCS text |
+| POST | `/api/media` | Required | `multipart/form-data` with `file` → store and return `{ url, path, type, ... }` |
+| POST | `/api/messages/media` | Required | `{ "url", "type", "fileName", "mimeType", "size" }` → send RCS media |
+| GET | `/api/media/inbound` | Required | Proxy inbound Vonage media (`?url=https://...vonage.com/...`) |
 | GET | `/api/customer` | Public | Current customer number |
 | POST | `/api/customer` | Required | `{ "customerNumber": "..." }` → set destination |
 | POST | `/api/simulate-inbound` | Public (flag-gated) | `{ "text": "..." }` → inject a fake inbound message |
@@ -347,6 +369,7 @@ This is a **demo** application. Before production use, consider:
 ## Notes
 
 - Messages are kept in memory and are lost on server restart.
-- `AUTO_REPLY_ON_INBOUND=true` echoes inbound messages (useful for smoke tests).
+- Uploaded media is stored on local disk (`uploads/`). On VCR this is ephemeral; use object storage for durable media.
+- `AUTO_REPLY_ON_INBOUND=true` echoes inbound text messages (useful for smoke tests).
 - On Vonage Cloud Runtime, `VCR_PORT`, `VCR_PRIVATE_KEY`, `VCR_API_APPLICATION_ID`, `VCR_API_ACCOUNT_ID`, `VCR_API_ACCOUNT_SECRET`, and `VCR_INSTANCE_PUBLIC_URL` are injected automatically and used when the `VONAGE_*` equivalents are not set.
 - **Phase 2**: insert LLM response generation between inbound handling in `server/routes/webhooks.js` and sending in `server/send.js` (e.g. call Google Gemini, then `sendRcsText(reply)`).

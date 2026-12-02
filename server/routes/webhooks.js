@@ -11,12 +11,13 @@ router.post('/inbound-message', verifyWebhookSignature, (req, res) => {
   const payload = req.body || {};
   addRawEvent('inbound', payload);
 
-  const { type, text } = normalizeInbound(payload);
+  const { type, text, media } = normalizeInbound(payload);
   addMessage({
     direction: 'inbound',
     channel: payload.channel || 'rcs',
     type,
     text,
+    media: media || undefined,
     from: payload.from || '',
     to: payload.to || '',
     messageUuid: payload.message_uuid || '',

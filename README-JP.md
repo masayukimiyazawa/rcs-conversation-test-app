@@ -1,8 +1,8 @@
 # RCS テストコンソール (Phase 1)
 
-**Vonage Messages API** を使って、エージェント側の Web UI から RCS テキストメッセージを送信し、カスタマーからの返信を **Webhook** で受け取るテストアプリケーションです。
+**Vonage Messages API** を使って、エージェント側の Web UI から RCS テキストおよびリッチメディアを送信し、カスタマーからの返信を **Webhook** で受け取るテストアプリケーションです。
 
-Phase 1 はエージェント ↔ カスタマーの双方向テキストメッセージングが対象です。Phase 2 では Google Gemini などの LLM を組み込み、チャットボットへ発展させる予定です。
+Phase 1 はエージェント ↔ カスタマーの双方向テキスト／リッチメディアメッセージングが対象です。Phase 2 では Google Gemini などの LLM を組み込み、チャットボットへ発展させる予定です。
 
 ---
 
@@ -16,6 +16,8 @@ Phase 1 はエージェント ↔ カスタマーの双方向テキストメッ�
 主な機能:
 
 - ブラウザから RCS テキストを送信（最大 3072 文字）。
+- ブラウザから RCS 画像（JPG/PNG）、動画（MP4/WebM/M4V）、PDF を添付送信。
+- 受信した画像・動画・音声・ファイルを会話ビューにインライン表示。
 - Vonage の Inbound Message Webhook で受信メッセージを受け取り。
 - Message Status Webhook で配送ステータス（`submitted` → `delivered`、`rejected` など）を追跡。
 - 顧客の宛先番号を UI から設定・変更（`.env` にハードコード不要）。
@@ -51,14 +53,15 @@ Phase 1 はエージェント ↔ カスタマーの双方向テキストメッ�
 | バックエンド起点 | `server/index.js` | Express アプリ、`dist/` の静的配信、`/_/health`、VCR ポート対応 |
 | 設定 | `server/config.js` | `.env` 読み込み、番号の正規化、秘密鍵パス解決、Webhook URL 生成 |
 | Vonage クライアント | `server/vonageClient.js` | JWT 認証クライアント（Application ID + 秘密鍵） |
-| 送信 | `server/send.js` | Messages API で RCS テキストを送信し、送信メッセージを記録 |
+| 送信 | `server/send.js` | Messages API で RCS テキスト／メディアを送信し、送信メッセージを記録 |
+| メディア | `server/media.js` | アップロード検証（MIME/拡張子）、`uploads/` への保存、公開 `/media/*` URL |
 | Webhook | `server/routes/webhooks.js` | `POST /webhooks/inbound-message` と `POST /webhooks/message-status` を処理 |
-| API | `server/routes/api.js` | 認証、設定、メッセージ、顧客番号、受信シミュレーション |
+| API | `server/routes/api.js` | 認証、設定、メッセージ、メディアのアップロード／送信、受信メディアプロキシ、顧客番号 |
 | 認証 | `server/auth.js` | メモリ上の Cookie セッション（`rcs_session`、8 時間 TTL） |
 | 署名検証 | `server/verifySignature.js` | 署名シークレット設定時の Webhook JWT 検証（任意） |
 | ストア | `server/store.js` | メモリ上のメッセージ（最大 300 件）と生イベント（最大 100 件） |
-| フロントエンド | `src/App.jsx`, `src/styles.css` | ログイン、チャット UI、顧客番号パネル、Webhook ログ |
-| 開発プロキシ | `vite.config.js` | Vite (5173) から Express (3000) へ `/api` と `/webhooks` をプロキシ |
+| フロントエンド | `src/App.jsx`, `src/styles.css` | ログイン、チャット UI、メディア入力、顧客番号パネル、Webhook ログ |
+| 開発プロキシ | `vite.config.js` | Vite (5173) から Express (3000) へ `/api`、`/webhooks`、`/media` をプロキシ |
 
 ### データフロー
 
@@ -69,14 +72,30 @@ Phase 1 はエージェント ↔ カスタマーの双方向テキストメッ�
 3. メッセージがステータス `submitted` でメモリストアに追加される。
 4. Vonage が Status Webhook（`POST /webhooks/message-status`）を呼び、保存済みステータスが更新される。
 
+**送信（メディア）**
+
+1. エージェントが画像／動画／PDF を選択し **Send media** をクリック。
+2. `POST /api/media` が `uploads/` に保存し、公開 `/media/<file>` URL を返す。
+3. `POST /api/messages/media` → `sendRcsMedia()` → Vonage Messages API（`image` / `video` / `file`）。
+4. Vonage が公開メディア URL を取得するため、HTTPS で到達可能である必要があります（`PUBLIC_BASE_URL` または VCR の URL）。
+
 **受信（Inbound）**
 
 1. カスタマーが RCS 端末から返信。
 2. Vonage が `POST /webhooks/inbound-message` を呼ぶ。
-3. ペイロードを正規化（`server/normalize.js`）して保存。
-4. React UI が 2 秒ごとに `GET /api/messages` をポーリングし、新しいメッセージを描画。
+3. ペイロードを正規化（`server/normalize.js`）して保存。メディアのメタデータも保持。
+4. React UI が 2 秒ごとに `GET /api/messages` をポーリングし、テキストまたはメディアを描画。
+5. Vonage の受信メディアは `GET /api/media/inbound` 経由でプロキシされ、Enhanced Inbound Media Security にも対応。
 
 > **Webhook の HTTP メソッド: Inbound Message と Message Status はどちらも `POST` です。** `server/routes/webhooks.js` で `router.post(...)` として登録しており、Vonage が再送しないよう `200` と `{ "ok": true }` を返します。
+
+### リッチメディアの注意点
+
+- 送信可能な種別: `image`（JPG/PNG）、`video`（MP4/WebM/M4V）、`file`（PDF）。RCS の `audio` は Vonage Messages API では**受信専用**です。
+- アップロード先は `UPLOAD_DIR`（既定 `./uploads`）、公開パスは `/media/<file>`、上限は `MAX_UPLOAD_MB`（既定 25 MB）。
+- Vonage は公開 HTTPS のメディア URL を取得します。ローカルでは `PUBLIC_BASE_URL` に Cloudflare Tunnel の URL を設定するか、VCR にデプロイしてください。
+- VCR のローカルファイルシステムは一時的です。再デプロイ／再起動でアップロード済みメディアは消えます。永続化する場合は S3/GCS などのオブジェクトストレージに保存し、公開 URL を送信してください。
+- 受信メディアは `/api/media/inbound?url=...` でプロキシします。HTTPS の `*.vonage.com` / `*.nexmo.com` のみ許可し、必要に応じて JWT/Basic 認証を付与します。
 
 ---
 
@@ -323,6 +342,9 @@ VCR は `NODE_ENV=production` でビルドするため、`build.sh` は `npm ci 
 | POST | `/api/auth/logout` | 公開 | セッションを破棄 |
 | GET | `/api/messages` | 公開 | メッセージ履歴と生の Webhook イベント |
 | POST | `/api/messages` | 必須 | `{ "text": "..." }` → RCS テキスト送信 |
+| POST | `/api/media` | 必須 | `multipart/form-data` の `file` → 保存して `{ url, path, type, ... }` を返す |
+| POST | `/api/messages/media` | 必須 | `{ "url", "type", "fileName", "mimeType", "size" }` → RCS メディア送信 |
+| GET | `/api/media/inbound` | 必須 | Vonage の受信メディアをプロキシ（`?url=https://...vonage.com/...`） |
 | GET | `/api/customer` | 公開 | 現在の顧客番号 |
 | POST | `/api/customer` | 必須 | `{ "customerNumber": "..." }` → 宛先を設定 |
 | POST | `/api/simulate-inbound` | 公開（フラグ制御） | `{ "text": "..." }` → ダミー受信メッセージを注入 |
@@ -347,6 +369,7 @@ VCR は `NODE_ENV=production` でビルドするため、`build.sh` は `npm ci 
 ## メモ
 
 - メッセージはメモリ内に保持されるため、サーバー再起動で消去されます。
-- `AUTO_REPLY_ON_INBOUND=true` にすると、受信メッセージをエコー返信します（スモークテスト用）。
+- アップロードしたメディアはローカルディスク（`uploads/`）に保存されます。VCR では一時的なため、永続化にはオブジェクトストレージを使用してください。
+- `AUTO_REPLY_ON_INBOUND=true` にすると、受信したテキストメッセージをエコー返信します（スモークテスト用）。
 - Vonage Cloud Runtime では `VCR_PORT`、`VCR_PRIVATE_KEY`、`VCR_API_APPLICATION_ID`、`VCR_API_ACCOUNT_ID`、`VCR_API_ACCOUNT_SECRET`、`VCR_INSTANCE_PUBLIC_URL` が自動注入され、`VONAGE_*` が未設定の場合に使用されます。
 - **Phase 2**: `server/routes/webhooks.js` の受信処理と `server/send.js` の送信処理の間に LLM 応答生成を挿入します（例: Google Gemini を呼び出し、`sendRcsText(reply)` で返信）。
