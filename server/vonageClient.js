@@ -5,8 +5,11 @@ import { config } from './config.js';
 let client = null;
 
 function resolvePrivateKey() {
-  // Vonage Cloud Runtime injects the private key contents directly.
-  if (process.env.PRIVATE_KEY) return process.env.PRIVATE_KEY;
+  // Vonage Cloud Runtime injects the private key contents directly via
+  // PRIVATE_KEY (or VCR_PRIVATE_KEY on older runtimes). Some secret stores
+  // deliver literal "\n" sequences instead of real newlines.
+  const injectedKey = process.env.PRIVATE_KEY || process.env.VCR_PRIVATE_KEY;
+  if (injectedKey) return injectedKey.replace(/\\n/g, '\n');
 
   try {
     return fs.readFileSync(config.privateKeyPath, 'utf8');

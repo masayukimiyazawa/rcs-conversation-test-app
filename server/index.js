@@ -36,7 +36,8 @@ app.use((error, req, res, next) => {
 
 logConfigWarnings();
 
-const port = process.env.VCR_PORT || config.port;
+// VCR injects VCR_PORT; bind to 0.0.0.0 so the platform can reach the app.
+const port = Number(process.env.VCR_PORT || config.port);
 app.listen(port, '0.0.0.0', () => {
   console.log(`[server] RCS test console listening on http://0.0.0.0:${port}`);
 });

@@ -1,0 +1,43 @@
+project:
+    name: rcs-test-app
+
+instance:
+    name: dev
+    runtime: nodejs24
+    region: aws.apse1
+    # Vonage Application used for the Messages API (same app as local .env).
+    application-id: 12eaadf6-6888-4057-8d1e-03368c3811c5
+    entrypoint:
+        - node
+        - server/index.js
+    build-script: ./build.sh
+    # Matches GET /_/health in server/index.js (public, no auth).
+    health-check-path: /_/health
+    # The PoC keeps sessions and messages in memory, so run a single replica.
+    scaling:
+        min-scale: 1
+        max-scale: 1
+    environment:
+        - name: RCS_SENDER_ID
+          value: "vonage_japan2"
+        - name: ENABLE_INBOUND_SIMULATION
+          value: "false"
+        - name: AUTO_REPLY_ON_INBOUND
+          value: "false"
+        - name: DEMO_GATE_USER
+          value: "demo"
+        - name: DEMO_GATE_PASS
+          secret: DEMO_GATE_PASS
+    # VCR injects VCR_PORT, VCR_PRIVATE_KEY, VCR_API_APPLICATION_ID,
+    # VCR_API_ACCOUNT_ID, VCR_API_ACCOUNT_SECRET and VCR_INSTANCE_PUBLIC_URL.
+    # The app reads VCR_PRIVATE_KEY, so no explicit PRIVATE_KEY entry is needed
+    # (PRIVATE_KEY is a reserved name in the VCR manifest).
+    secrets:
+        - DEMO_GATE_PASS
+
+debug:
+    name: debug
+    entrypoint:
+        - node
+        - --watch
+        - server/index.js

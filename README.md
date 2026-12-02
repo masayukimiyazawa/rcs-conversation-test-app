@@ -253,6 +253,64 @@ curl -X POST https://random-words-1234.trycloudflare.com/webhooks/inbound-messag
 
 ---
 
+## Deploy to Vonage Cloud Runtime (VCR)
+
+The repo includes a VCR manifest (`vcr.yml`), a build script (`build.sh`), and `.vcrignore` (excludes `.env`, `keys/`, `node_modules/`).
+
+### Prerequisites
+
+- VCR CLI installed (`vcr --version`) and configured (`vcr configure`).
+- The Vonage Application in `vcr.yml` (`application-id`) is the same one used by the Messages API.
+
+### Application credentials
+
+VCR injects `VCR_PORT`, `VCR_PRIVATE_KEY`, `VCR_API_APPLICATION_ID`, `VCR_API_ACCOUNT_ID`, `VCR_API_ACCOUNT_SECRET`, and `VCR_INSTANCE_PUBLIC_URL` automatically. The app reads `VCR_PRIVATE_KEY`, so you do **not** need to upload the private key as a secret (`PRIVATE_KEY` is a reserved name in the VCR manifest).
+
+If the deploy fails with `apiApplicationId: credentials not found for application`, the application was not created through VCR. Generate the key pair once:
+
+```bash
+vcr app generate-keys --app-id 12eaadf6-6888-4057-8d1e-03368c3811c5
+```
+
+Then redeploy. The console password is the only secret you normally manage:
+
+```bash
+vcr secret create --name DEMO_GATE_PASS --value "your-console-password"
+# or update it if it already exists
+vcr secret update --name DEMO_GATE_PASS --value "your-console-password"
+```
+
+### Deploy
+
+```bash
+vcr deploy --project-name rcs-test-app --instance-name dev
+```
+
+`build.sh` forces a full install (`npm ci --include=dev`) because VCR builds with `NODE_ENV=production`, runs `npm run build`, then prunes dev dependencies from the runtime image.
+
+### After deploy
+
+1. Copy the instance URL from the deploy output, e.g. `https://rcs-test-app-dev.<region>.runtime.vonage.cloud`.
+2. Update the Vonage Dashboard webhooks (both `POST`):
+   - Inbound URL: `https://<vcr-url>/webhooks/inbound-message`
+   - Status URL: `https://<vcr-url>/webhooks/message-status`
+3. Verify:
+   ```bash
+   curl https://<vcr-url>/_/health
+   # => {"status":"ok"}
+   ```
+4. Open the console, sign in, set the customer number, and run the E2E test from the Cloudflare section.
+
+> `PUBLIC_BASE_URL` is not required on VCR: the app falls back to the injected `VCR_INSTANCE_PUBLIC_URL`, so the webhook URLs shown in the UI follow the VCR URL automatically.
+
+### PoC limitations on VCR
+
+- Sessions, messages, and the customer number are **in memory**. A restart/redeploy clears them, and more than one replica would split state (`vcr.yml` sets `max-scale: 1`).
+- `DEMO_GATE_PASS` is compared in plain text; use the Plan 2 hardening checklist before production.
+- VCR injects `API_ACCOUNT_ID` / `API_ACCOUNT_SECRET`; the app only uses them for config display, while Messages API auth uses the application ID + private key JWT.
+
+---
+
 ## API
 
 | Method | Path | Auth | Description |
@@ -288,5 +346,5 @@ This is a **demo** application. Before production use, consider:
 
 - Messages are kept in memory and are lost on server restart.
 - `AUTO_REPLY_ON_INBOUND=true` echoes inbound messages (useful for smoke tests).
-- On Vonage Cloud Runtime, `VCR_PORT`, `PRIVATE_KEY`, `API_APPLICATION_ID`, `API_ACCOUNT_ID`, and `API_ACCOUNT_SECRET` are injected automatically and take precedence over local `.env`.
+- On Vonage Cloud Runtime, `VCR_PORT`, `VCR_PRIVATE_KEY`, `VCR_API_APPLICATION_ID`, `VCR_API_ACCOUNT_ID`, `VCR_API_ACCOUNT_SECRET`, and `VCR_INSTANCE_PUBLIC_URL` are injected automatically and used when the `VONAGE_*` equivalents are not set.
 - **Phase 2**: insert LLM response generation between inbound handling in `server/routes/webhooks.js` and sending in `server/send.js` (e.g. call Google Gemini, then `sendRcsText(reply)`).

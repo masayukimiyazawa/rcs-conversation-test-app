@@ -253,6 +253,64 @@ curl -X POST https://random-words-1234.trycloudflare.com/webhooks/inbound-messag
 
 ---
 
+## Vonage Cloud Runtime (VCR) へのデプロイ
+
+リポジトリには VCR 用の `vcr.yml`、ビルドスクリプト `build.sh`、`.vcrignore`（`.env` / `keys/` / `node_modules/` を除外）が含まれています。
+
+### 前提
+
+- VCR CLI をインストール済み（`vcr --version`）で、`vcr configure` 済みであること。
+- `vcr.yml` の `application-id` が Messages API で使用している Vonage Application と一致していること。
+
+### アプリケーションの認証情報
+
+VCR は `VCR_PORT`、`VCR_PRIVATE_KEY`、`VCR_API_APPLICATION_ID`、`VCR_API_ACCOUNT_ID`、`VCR_API_ACCOUNT_SECRET`、`VCR_INSTANCE_PUBLIC_URL` を自動注入します。アプリは `VCR_PRIVATE_KEY` を読むため、秘密鍵をシークレットとして登録する必要はありません（`PRIVATE_KEY` は VCR マニフェストの予約名です）。
+
+デプロイ時に `apiApplicationId: credentials not found for application` が出た場合、その Application は VCR 以外で作成されています。一度だけ鍵を生成してください:
+
+```bash
+vcr app generate-keys --app-id 12eaadf6-6888-4057-8d1e-03368c3811c5
+```
+
+その後、再デプロイします。通常管理するシークレットはコンソールのパスワードのみです:
+
+```bash
+vcr secret create --name DEMO_GATE_PASS --value "your-console-password"
+# 既に存在する場合
+vcr secret update --name DEMO_GATE_PASS --value "your-console-password"
+```
+
+### デプロイ
+
+```bash
+vcr deploy --project-name rcs-test-app --instance-name dev
+```
+
+VCR は `NODE_ENV=production` でビルドするため、`build.sh` は `npm ci --include=dev` で devDependencies を強制的に導入し、`npm run build` の後に実行時イメージから dev 依存を削除します。
+
+### デプロイ後
+
+1. デプロイ出力のインスタンス URL を控える（例: `https://rcs-test-app-dev.<region>.runtime.vonage.cloud`）。
+2. Vonage ダッシュボードの Webhook を更新（どちらも `POST`）:
+   - Inbound URL: `https://<vcr-url>/webhooks/inbound-message`
+   - Status URL: `https://<vcr-url>/webhooks/message-status`
+3. 疎通確認:
+   ```bash
+   curl https://<vcr-url>/_/health
+   # => {"status":"ok"}
+   ```
+4. コンソールにログインし、顧客番号を設定して Cloudflare の手順と同じ E2E テストを実行します。
+
+> VCR では `PUBLIC_BASE_URL` は不要です。アプリが自動注入される `VCR_INSTANCE_PUBLIC_URL` にフォールバックするため、UI に表示される Webhook URL も VCR の URL に追従します。
+
+### VCR 上の PoC 制約
+
+- セッション、メッセージ、顧客番号は**メモリ内**に保持されます。再起動/再デプロイで消え、複数レプリカでは状態が分かれます（`vcr.yml` で `max-scale: 1` に設定）。
+- `DEMO_GATE_PASS` は平文比較です。本番前に Plan 2 のセキュリティ強化チェックリストを実施してください。
+- VCR は `API_ACCOUNT_ID` / `API_ACCOUNT_SECRET` も注入しますが、アプリは設定表示にのみ使用し、Messages API の認証はアプリケーション ID + 秘密鍵 JWT で行います。
+
+---
+
 ## API
 
 | メソッド | パス | 認証 | 説明 |
@@ -288,5 +346,5 @@ curl -X POST https://random-words-1234.trycloudflare.com/webhooks/inbound-messag
 
 - メッセージはメモリ内に保持されるため、サーバー再起動で消去されます。
 - `AUTO_REPLY_ON_INBOUND=true` にすると、受信メッセージをエコー返信します（スモークテスト用）。
-- Vonage Cloud Runtime では `VCR_PORT`、`PRIVATE_KEY`、`API_APPLICATION_ID`、`API_ACCOUNT_ID`、`API_ACCOUNT_SECRET` が自動注入され、ローカルの `.env` より優先されます。
+- Vonage Cloud Runtime では `VCR_PORT`、`VCR_PRIVATE_KEY`、`VCR_API_APPLICATION_ID`、`VCR_API_ACCOUNT_ID`、`VCR_API_ACCOUNT_SECRET`、`VCR_INSTANCE_PUBLIC_URL` が自動注入され、`VONAGE_*` が未設定の場合に使用されます。
 - **Phase 2**: `server/routes/webhooks.js` の受信処理と `server/send.js` の送信処理の間に LLM 応答生成を挿入します（例: Google Gemini を呼び出し、`sendRcsText(reply)` で返信）。

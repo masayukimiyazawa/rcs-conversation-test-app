@@ -1,0 +1,18 @@
+# 秘密情報・ローカル設定（デプロイに含めない）
+.env
+.env.*
+!.env.example
+keys/
+**/private.key
+private.key
+.vcr-cli
+
+# 依存関係・ビルド成果物（VCR 側でビルドする）
+node_modules/
+dist/
+.vite/
+
+# Git / OS / ログ
+.git/
+.DS_Store
+*.log

@@ -8,19 +8,42 @@ function normalizeNumber(value) {
   return String(value || '').replace(/^(?:\+|00)/, '').trim();
 }
 
+function firstEnv(...names) {
+  for (const name of names) {
+    const value = process.env[name];
+    if (value !== undefined && value !== '') return value;
+  }
+  return '';
+}
+
+// Vonage Cloud Runtime uses its own variable names; prefer explicit
+// VONAGE_* configuration and fall back to the VCR-injected values.
+const resolved = {
+  applicationId: firstEnv('VONAGE_APPLICATION_ID', 'API_APPLICATION_ID', 'VCR_API_APPLICATION_ID'),
+  apiKey: firstEnv('VONAGE_API_KEY', 'API_ACCOUNT_ID', 'VCR_API_ACCOUNT_ID'),
+  apiSecret: firstEnv('VONAGE_API_SECRET', 'API_ACCOUNT_SECRET', 'VCR_API_ACCOUNT_SECRET'),
+  signatureSecret: firstEnv(
+    'VONAGE_API_SIGNATURE_SECRET',
+    'API_SIGNATURE_SECRET',
+    'VCR_API_SIGNATURE_SECRET',
+  ),
+  publicBaseUrl: firstEnv('PUBLIC_BASE_URL', 'VCR_INSTANCE_PUBLIC_URL'),
+  privateKey: firstEnv('PRIVATE_KEY', 'VCR_PRIVATE_KEY'),
+};
+
 const privateKeyPath = path.resolve(
   process.env.VONAGE_PRIVATE_KEY_PATH || './keys/private.key',
 );
 
 export const config = {
   port: Number(process.env.PORT || 3000),
-  publicBaseUrl: String(process.env.PUBLIC_BASE_URL || '').replace(/\/$/, ''),
-  applicationId: process.env.VONAGE_APPLICATION_ID || process.env.API_APPLICATION_ID || '',
-  apiKey: process.env.VONAGE_API_KEY || process.env.API_ACCOUNT_ID || '',
-  apiSecret: process.env.VONAGE_API_SECRET || process.env.API_ACCOUNT_SECRET || '',
-  signatureSecret: process.env.VONAGE_API_SIGNATURE_SECRET || '',
+  publicBaseUrl: String(resolved.publicBaseUrl || '').replace(/\/$/, ''),
+  applicationId: resolved.applicationId,
+  apiKey: resolved.apiKey,
+  apiSecret: resolved.apiSecret,
+  signatureSecret: resolved.signatureSecret,
   privateKeyPath,
-  privateKeyExists: fs.existsSync(privateKeyPath) || Boolean(process.env.PRIVATE_KEY),
+  privateKeyExists: fs.existsSync(privateKeyPath) || Boolean(resolved.privateKey),
   rcsSenderId: process.env.RCS_SENDER_ID || '',
   customerNumber: normalizeNumber(process.env.CUSTOMER_NUMBER),
   enableSimulation: process.env.ENABLE_INBOUND_SIMULATION === 'true',

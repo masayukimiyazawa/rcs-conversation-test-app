@@ -9,7 +9,7 @@
 PoC フェーズ（Plan 1）では、速度と検証の容易さを優先し、以下の構成を採用しています。
 - データの揮発性（メモリ内保存）
 - 簡易的な認証（平文パスワード比較、Cookie セッション）
-- 検証用 Webhook 公開（Cloudflare Tunnel）
+- 検証用 Webhook 公開（Cloudflare Tunnel / Vonage Cloud Runtime）
 
 本番環境（Plan 2）への移行では、**「永続化」「セキュリティの強化」「スケーラビリティ」**を目標とします。
 
@@ -49,15 +49,85 @@ PoC フェーズ（Plan 1）では、速度と検証の容易さを優先し、�
 
 ### A. Vonage Cloud Runtime (VCR) へのデプロイ
 
-VCR は、Vonage のインフラ上でサーバーレス的に動作する環境です。
+VCR は、Vonage のインフラ上でサーバーレス的に動作する環境です。本リポジトリには `vcr.yml`、`build.sh`、`.vcrignore` を同梱しています。
 
-1. **環境変数の設定**:
-   - VCR によって以下の変数が自動注入されます。これらがローカルの `.env` 設定より優先されることを確認してください。
-     - `VCR_PORT`, `PRIVATE_KEY`, `API_APPLICATION_ID`, `API_ACCOUNT_ID`, `API_ACCOUNT_SECRET`
-2. **ヘルスチェックの確認**:
-   - `/_/health` エンドポイントが正常に `200 OK` を返すことを確認してください。
-3. **Webhook 設定**:
-   - VCR の URL を使用して、Vonage ダッシュボードの Inbound/Status URL を更新してください。
+#### A-1. CLI の準備
+
+```bash
+vcr configure
+vcr app list    # 対象アプリケーションの UUID を確認
+```
+
+`vcr.yml` の `application-id` には、Messages API で使用している Vonage Application の UUID を設定します（`vcr deploy --app-id <uuid>` で上書きも可能）。
+
+#### A-2. アプリケーションの認証情報とシークレット
+
+VCR は `VCR_PRIVATE_KEY`、`VCR_API_APPLICATION_ID`、`VCR_API_ACCOUNT_ID`、`VCR_API_ACCOUNT_SECRET`、`VCR_INSTANCE_PUBLIC_URL` を自動注入します。アプリは `VCR_PRIVATE_KEY` を読むため、秘密鍵のシークレット登録は不要です（`PRIVATE_KEY` は予約名のため `environment` に指定できません）。
+
+VCR 以外で作成した Application では、初回デプロイ時に `credentials not found for application` が発生します。以下で鍵を生成してから再デプロイします。
+
+```bash
+vcr app generate-keys --app-id <application-id>
+```
+
+コンソールのパスワードのみシークレットとして管理します。
+
+```bash
+vcr secret create --name DEMO_GATE_PASS --value "your-console-password"
+# 既に登録済みの場合
+vcr secret update --name DEMO_GATE_PASS --value "your-console-password"
+```
+
+`vcr.yml` では以下のように参照します。
+
+```yaml
+environment:
+    - name: DEMO_GATE_PASS
+      secret: DEMO_GATE_PASS
+secrets:
+    - DEMO_GATE_PASS
+```
+
+#### A-3. デプロイ
+
+```bash
+vcr deploy --project-name rcs-test-app --instance-name dev
+```
+
+- `build.sh`: `NODE_ENV=production` 環境でも Vite を導入できるよう `npm ci --include=dev` → `npm run build` → `npm prune --omit=dev`
+- `entrypoint`: `node server/index.js`
+- `health-check-path`: `/_/health`
+- `scaling`: `min-scale: 1` / `max-scale: 1`（メモリ内状態のため単一レプリカ）
+
+#### A-4. 環境変数
+
+VCR によって以下が自動注入されます。アプリは `VONAGE_*` を優先し、未設定時にこれらへフォールバックします。
+
+| VCR 注入変数 | アプリ内の解決先 |
+| --- | --- |
+| `VCR_PORT` | 待受ポート |
+| `VCR_PRIVATE_KEY` | JWT 署名用秘密鍵 |
+| `VCR_API_APPLICATION_ID` | `VONAGE_APPLICATION_ID` |
+| `VCR_API_ACCOUNT_ID` | `VONAGE_API_KEY` |
+| `VCR_API_ACCOUNT_SECRET` | `VONAGE_API_SECRET` |
+| `VCR_INSTANCE_PUBLIC_URL` | `PUBLIC_BASE_URL` |
+
+`vcr.yml` で `RCS_SENDER_ID`、`DEMO_GATE_USER`、`DEMO_GATE_PASS` を設定します。
+
+#### A-5. Webhook の切り替え
+
+デプロイ後に払い出される URL を使って、Vonage ダッシュボードの Inbound/Status URL を更新します（どちらも `POST`）。
+
+- `https://<vcr-url>/webhooks/inbound-message`
+- `https://<vcr-url>/webhooks/message-status`
+
+`PUBLIC_BASE_URL` は不要です。未設定時は `VCR_INSTANCE_PUBLIC_URL` が使われ、UI の Webhook setup 表示も自動で追従します。
+
+#### A-6. 制約
+
+- セッション、メッセージ履歴、顧客番号はメモリ内保持です。再起動/再デプロイで消去され、複数レプリカでは共有されません。
+- `DEMO_GATE_PASS` は平文比較です。本番運用前にセクション 2 の強化を実施してください。
+- `.env` と `keys/` は `.vcrignore` でデプロイ対象から除外されます。実値は VCR のシークレット/環境変数で管理してください。
 
 ### B. 一般的なクラウド環境 (VPS, PaaS, Container)
 
